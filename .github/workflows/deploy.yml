@@ -31,6 +31,15 @@ jobs:
         env:
           BASE_PATH: /${{ github.event.repository.name }}/
       - uses: actions/configure-pages@v5
+      - name: Check that the Pages source is GitHub Actions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build_type=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type)
+          if [ "$build_type" != workflow ]; then
+            echo "::error title=GitHub Pages source::Pages is set to deploy from a branch (build type: $build_type), so GitHub publishes the unbuilt source instead of this build and the site is blank. Set Settings → Pages → Build and deployment → Source to GitHub Actions, then re-run this workflow."
+            exit 1
+          fi
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

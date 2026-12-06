@@ -244,12 +244,19 @@ The app is a static site (hash routing, browser local storage) and is published 
 the `.github/workflows/deploy.yml` workflow on every push to `main`. To enable it, set
 **Settings → Pages → Build and deployment → Source** to **GitHub Actions**.
 
+The source must be **GitHub Actions**. With **Deploy from a branch**, GitHub also publishes the
+files on `main` as they are, and that unbuilt copy can replace the app: its `index.html` loads
+`/src/main.tsx`, which only the dev server can serve, so the live site is a blank page. A
+**pages build and deployment** run in the Actions tab is the sign of this. The workflow checks the
+source before it deploys and fails with these instructions if it is set to a branch; once the
+source is changed, re-run the workflow from the Actions tab.
+
 The workflow builds with `BASE_PATH=/<repository name>/` so the assets resolve under the project
-page URL. Locally `npm run build` defaults to a base of `/`; set `BASE_PATH` yourself to reproduce
-the deployed build:
+page URL. Locally `npm run build` defaults to a base of `/`; set `BASE_PATH` for both the build and
+the preview to reproduce the deployed site at <http://localhost:4173/Advantage/>:
 
 ```bash
-BASE_PATH=/Advantage/ npm run build && npm run preview
+BASE_PATH=/Advantage/ npm run build && BASE_PATH=/Advantage/ npm run preview
 ```
 
 Any other static host works too: build the app and serve the contents of `dist/`.
