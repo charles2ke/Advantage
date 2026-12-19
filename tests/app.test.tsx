@@ -455,7 +455,9 @@ describe('Handling claims', () => {
     await user.type(screen.getByLabelText(/amount claimed/i), '1800')
     await user.upload(screen.getByLabelText(/photos and documents/i), [report, photo])
 
-    expect(await screen.findByText(/we filled in the policy, date of the incident and what happened from report\.txt and damage\.png/i)).toBeInTheDocument()
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      /we filled in the policy, date of the incident and what happened from report\.txt\./i,
+    )
     expect(screen.getByLabelText(/policy/i)).toHaveValue('ADV-AUTO-000001')
     expect(screen.getByLabelText(/date of the incident/i)).toHaveValue(incident)
     expect(screen.getByLabelText(/what happened/i)).toHaveValue(
@@ -465,7 +467,8 @@ describe('Handling claims', () => {
     expect(screen.getByLabelText(/amount claimed/i)).toHaveValue(1800)
 
     await user.click(screen.getByRole('button', { name: /remove damage\.png/i }))
-    expect(within(screen.getByRole('list', { name: /attached files/i })).getAllByRole('listitem')).toHaveLength(1)
+    const attached = screen.getByRole('list', { name: /attached files/i })
+    expect(within(attached).getAllByRole('listitem')).toHaveLength(1)
 
     await user.click(screen.getByRole('button', { name: /submit claim/i }))
 

@@ -93,32 +93,44 @@ export function ClaimsPage() {
 
     const policyNumbers = claimablePolicies.map((policy) => policy.policyNumber)
     const found: ClaimDetails = {}
+    const sources: Partial<Record<keyof ClaimDetails, string>> = {}
     for (const file of files) {
       const details = await readClaimFile(file, policyNumbers)
       for (const [key, value] of Object.entries(details) as [keyof ClaimDetails, never][]) {
-        found[key] ??= value
+        if (found[key] === undefined) {
+          found[key] = value
+          sources[key] = file.name
+        }
       }
     }
 
     // Only empty fields are filled in, so nothing the customer typed is replaced.
-    const filled: string[] = []
+    const filled: (keyof ClaimDetails)[] = []
     if (found.policyNumber && !policyNumber) {
       setPolicyNumber(found.policyNumber)
-      filled.push(detailLabels.policyNumber)
+      filled.push('policyNumber')
     }
     if (found.incidentDate && !incidentDate) {
       setIncidentDate(found.incidentDate)
-      filled.push(detailLabels.incidentDate)
+      filled.push('incidentDate')
     }
     if (found.description && !description.trim()) {
       setDescription(found.description)
-      filled.push(detailLabels.description)
+      filled.push('description')
     }
     if (found.amountClaimed !== undefined && !amountClaimed) {
       setAmountClaimed(String(found.amountClaimed))
-      filled.push(detailLabels.amountClaimed)
+      filled.push('amountClaimed')
     }
-    setAutofill({ fileNames: files.map((file) => file.name), filled, errors: [] })
+    setAutofill({
+      // Name only the files something was filled in from, or every file when nothing was.
+      fileNames:
+        filled.length > 0
+          ? [...new Set(filled.map((key) => sources[key] as string))]
+          : files.map((file) => file.name),
+      filled: filled.map((key) => detailLabels[key]),
+      errors: [],
+    })
   }
 
   function removeAttachment(index: number) {

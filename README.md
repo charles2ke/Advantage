@@ -57,6 +57,13 @@ claim against it. It runs entirely in the browser — no backend, no database an
   same period of cover share the sum insured, handlers can add a note to each step, the settlement
   is calculated net of the policy excess and recorded when the claim is paid, and the claims list
   can be filtered by status (`src/domain/claims.ts`).
+- **Claim photos and documents** — photos, receipts, invoices and reports (up to 10 files of
+  10 MB each) can be added to a claim. They are read in the browser to fill in the empty fields of
+  the claim form: the policy number, incident date, description and amount are picked out of text
+  files and PDFs, and the date a JPEG photo was taken comes from its EXIF data. Nothing the customer
+  has typed is replaced. Scanned PDFs and the text inside photos are not read (there is no OCR), and
+  only each file's name, type and size are kept with the claim, as browser storage is too small for
+  the files themselves (`src/domain/claimEvidence.ts`).
 - **Admin portal** — a setup area at `#/admin` where the platform is named, products are put on or
   taken off sale, the pricing rules (tax, instalment loading, loyalty discount, quote validity) are
   tuned, and the stored data can be backed up to a file, restored from one or cleared
@@ -118,7 +125,7 @@ a backup from the admin portal first if you want to keep it.
   titles) and the pages that use them.
 - **End to end tests** (`e2e/advantage.spec.ts`) run on Playwright against the production build and
   walk the full journey: quote → policy → claim → admin, plus renewal, cancellation, the policy
-  schedule, backup and restore, and syncing between tabs. The screenshots in `docs/screenshots` are
+  schedule, claim attachments, backup and restore, and syncing between tabs. The screenshots in `docs/screenshots` are
   produced by this suite, so they stay in step with the UI.
 
 Playwright needs its browser once per machine:
@@ -290,6 +297,10 @@ Any other static host works too: build the app and serve the contents of `dist/`
 | Backup and restore | Details filled in for a returning customer |
 | --- | --- |
 | ![Backup and restore](docs/screenshots/14-backup-restore.png) | ![Returning customer](docs/screenshots/15-quote-prefill.png) |
+
+| Claim filled in from its documents |
+| --- |
+| ![Claim filled in from its documents](docs/screenshots/16-claim-attachments.png) |
 
 ## Contributing
 
