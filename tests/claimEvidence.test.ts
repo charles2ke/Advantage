@@ -1,0 +1,189 @@
+import { deflateSync } from 'node:zlib'
+import { describe, expect, it } from 'vitest'
+import {
+  extractClaimDetails,
+  findDate,
+  readClaimFile,
+  readPdfText,
+  readPhotoDate,
+} from '../src/domain/claimEvidence'
+
+const policies = ['ADV-AUTO-000001', 'ADV-HOME-000002']
+
+function bytes(text: string): number[] {
+  return Array.from(text, (character) => character.charCodeAt(0))
+}
+
+/** A minimal JPEG whose EXIF data says when the photo was taken. */
+function jpegWithExif(dateTime: string, littleEndian = false): Uint8Array {
+  const u16 = (value: number) =>
+    littleEndian ? [value & 0xff, value >> 8] : [value >> 8, value & 0xff]
+  const u32 = (value: number) =>
+    littleEndian
+      ? [value & 0xff, (value >> 8) & 0xff, (value >> 16) & 0xff, value >>> 24]
+      : [value >>> 24, (value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff]
+  const tiff = [
+    ...bytes(littleEndian ? 'II' : 'MM'),
+    ...u16(42),
+    ...u32(8),
+    // IFD0: one entry pointing to the EXIF IFD at offset 26.
+    ...u16(1),
+    ...u16(0x8769),
+    ...u16(4),
+    ...u32(1),
+    ...u32(26),
+    ...u32(0),
+    // EXIF IFD: DateTimeOriginal, stored at offset 44.
+    ...u16(1),
+    ...u16(0x9003),
+    ...u16(2),
+    ...u32(20),
+    ...u32(44),
+    ...u32(0),
+    ...bytes(`${dateTime}\0`),
+  ]
+  const app1 = [0xff, 0xe1, ...[(tiff.length + 8) >> 8, (tiff.length + 8) & 0xff], ...bytes('Exif\0\0'), ...tiff]
+  return new Uint8Array([0xff, 0xd8, ...app1, 0xff, 0xd9])
+}
+
+function pdf(content: string, compress: boolean): Uint8Array {
+  const stream = compress ? deflateSync(Buffer.from(content, 'latin1')) : Buffer.from(content, 'latin1')
+  return new Uint8Array(
+    Buffer.concat([
+      Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n', 'latin1'),
+      Buffer.from(
+        `4 0 obj\n<< /Length ${stream.length}${compress ? ' /Filter /FlateDecode' : ''} >>\nstream\n`,
+        'latin1',
+      ),
+      stream,
+      Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ]),
+  )
+}
+
+const invoiceContent = [
+  'BT /F1 12 Tf 72 720 Td (Repair invoice) Tj',
+  '0 -16 Td (Policy number: ADV-AUTO-000001) Tj',
+  '0 -16 Td [(Date of incident: 14 March 2026)] TJ',
+  "0 -16 Td (Description: Rear bumper replaced after a collision \\(no injuries\\).) Tj",
+  '0 -16 Td [(Total:) -250 (\\2431,250.00)] TJ ET',
+].join('\n')
+
+describe('findDate', () => {
+  it('reads the date formats people write', () => {
+    expect(findDate('on 2026-05-20')).toBe('2026-05-20')
+    expect(findDate('on 20/05/2026')).toBe('2026-05-20')
+    expect(findDate('on 20.5.2026')).toBe('2026-05-20')
+    expect(findDate('on 20th May 2026')).toBe('2026-05-20')
+    expect(findDate('on Sept 3, 2026')).toBe('2026-09-03')
+  })
+
+  it('takes the first date in the text and ignores impossible ones', () => {
+    expect(findDate('31/02/2026, then 2 March 2026 and 2026-04-01')).toBe('2026-03-02')
+    expect(findDate('no dates here')).toBeUndefined()
+  })
+})
+
+describe('extractClaimDetails', () => {
+  it('reads labelled fields from a document', () => {
+    const text = [
+      'Policy: adv-auto-000001',
+      'Date of incident: 20/05/2026',
+      'Description: Rear ended at a set of traffic lights on the ring road.',
+      'Subtotal: £1,000.00',
+      'Total: £1,200.00',
+      'Invoice date: 01/06/2026',
+    ].join('\n')
+
+    expect(extractClaimDetails(text, policies)).toEqual({
+      policyNumber: 'ADV-AUTO-000001',
+      incidentDate: '2026-05-20',
+      description: 'Rear ended at a set of traffic lights on the ring road.',
+      amountClaimed: 1200,
+    })
+  })
+
+  it('prefers the amount claimed over a total', () => {
+    const text = 'Total: £900\nAmount claimed: 750.50'
+    expect(extractClaimDetails(text, policies).amountClaimed).toBe(750.5)
+  })
+
+  it('falls back to the first date, the largest sum and the first sentence', () => {
+    const text = [
+      'Hi, a pipe burst in the kitchen on 3 April 2026 and flooded the floor.',
+      'The plumber charged £180 and the new flooring is £2,350.',
+    ].join('\n')
+
+    expect(extractClaimDetails(text, policies)).toEqual({
+      incidentDate: '2026-04-03',
+      description: 'Hi, a pipe burst in the kitchen on 3 April 2026 and flooded the floor.',
+      amountClaimed: 2350,
+    })
+  })
+
+  it('ignores policy numbers the customer does not hold', () => {
+    expect(extractClaimDetails('Policy ADV-LIFE-000009', policies).policyNumber).toBeUndefined()
+  })
+
+  it('finds nothing in unrelated text', () => {
+    expect(extractClaimDetails('hello', policies)).toEqual({})
+  })
+})
+
+describe('readPhotoDate', () => {
+  it('reads when the photo was taken in either byte order', () => {
+    expect(readPhotoDate(jpegWithExif('2026:05:20 14:32:00').buffer as ArrayBuffer)).toBe(
+      '2026-05-20',
+    )
+    expect(readPhotoDate(jpegWithExif('2025:12:01 08:00:00', true).buffer as ArrayBuffer)).toBe(
+      '2025-12-01',
+    )
+  })
+
+  it('gives no date for photos without one or files that are not JPEGs', () => {
+    expect(readPhotoDate(jpegWithExif('0000:00:00 00:00:00').buffer as ArrayBuffer)).toBeUndefined()
+    expect(readPhotoDate(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]).buffer)).toBeUndefined()
+    expect(readPhotoDate(new Uint8Array(bytes('not a photo')).buffer)).toBeUndefined()
+    expect(readPhotoDate(jpegWithExif('2026:05:20 14:32:00').slice(0, 30).buffer)).toBeUndefined()
+  })
+})
+
+describe('readPdfText', () => {
+  it('reads text from plain and compressed PDFs', async () => {
+    for (const compress of [false, true]) {
+      const text = await readPdfText(pdf(invoiceContent, compress))
+      expect(text).toContain('Policy number: ADV-AUTO-000001')
+      expect(text).toContain('Description: Rear bumper replaced after a collision (no injuries).')
+      expect(text).toContain('Total: £1,250.00')
+    }
+  })
+})
+
+describe('readClaimFile', () => {
+  it('fills in the claim from a PDF invoice', async () => {
+    const file = new File([pdf(invoiceContent, true)], 'invoice.pdf', { type: 'application/pdf' })
+
+    expect(await readClaimFile(file, policies)).toEqual({
+      policyNumber: 'ADV-AUTO-000001',
+      incidentDate: '2026-03-14',
+      description: 'Rear bumper replaced after a collision (no injuries).',
+      amountClaimed: 1250,
+    })
+  })
+
+  it('takes the incident date from a photo', async () => {
+    const file = new File([jpegWithExif('2026:05:20 14:32:00')], 'damage.jpg', {
+      type: 'image/jpeg',
+    })
+
+    expect(await readClaimFile(file, policies)).toEqual({ incidentDate: '2026-05-20' })
+  })
+
+  it('reads text files and finds nothing in other files', async () => {
+    const note = new File(['Amount: 300'], 'notes.txt', { type: 'text/plain' })
+    const image = new File([new Uint8Array([1, 2, 3])], 'damage.png', { type: 'image/png' })
+
+    expect(await readClaimFile(note, policies)).toEqual({ amountClaimed: 300 })
+    expect(await readClaimFile(image, policies)).toEqual({})
+  })
+})

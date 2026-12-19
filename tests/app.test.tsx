@@ -432,6 +432,63 @@ describe('Handling claims', () => {
     const timeline = screen.getAllByRole('listitem').map((item) => item.textContent)
     expect(timeline).toContainEqual(expect.stringMatching(/^In review.*Photos of the damage received\.$/))
   })
+
+  it('fills in the claim from the documents attached and keeps them with the claim', async () => {
+    const user = userEvent.setup()
+    seed(buyPolicy('p1', daysAgo(30)), '/claims')
+    renderApp()
+    const incident = daysAgo(2).slice(0, 10)
+    const report = new File(
+      [
+        [
+          'Policy number: ADV-AUTO-000001',
+          `Date of incident: ${incident}`,
+          'Description: Rear ended at a set of traffic lights on the ring road.',
+          'Total: £2,400.00',
+        ].join('\n'),
+      ],
+      'report.txt',
+      { type: 'text/plain' },
+    )
+    const photo = new File([new Uint8Array(2048)], 'damage.png', { type: 'image/png' })
+
+    await user.type(screen.getByLabelText(/amount claimed/i), '1800')
+    await user.upload(screen.getByLabelText(/photos and documents/i), [report, photo])
+
+    expect(await screen.findByText(/we filled in the policy, date of the incident and what happened from report\.txt and damage\.png/i)).toBeInTheDocument()
+    expect(screen.getByLabelText(/policy/i)).toHaveValue('ADV-AUTO-000001')
+    expect(screen.getByLabelText(/date of the incident/i)).toHaveValue(incident)
+    expect(screen.getByLabelText(/what happened/i)).toHaveValue(
+      'Rear ended at a set of traffic lights on the ring road.',
+    )
+    // What the customer typed is never replaced.
+    expect(screen.getByLabelText(/amount claimed/i)).toHaveValue(1800)
+
+    await user.click(screen.getByRole('button', { name: /remove damage\.png/i }))
+    expect(within(screen.getByRole('list', { name: /attached files/i })).getAllByRole('listitem')).toHaveLength(1)
+
+    await user.click(screen.getByRole('button', { name: /submit claim/i }))
+
+    expect(screen.getByText(/CLM-000001 submitted/i)).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: /attached files/i })).not.toBeInTheDocument()
+    const card = screen.getByRole('article')
+    expect(card).toHaveTextContent(/Photos and documents/)
+    expect(card).toHaveTextContent(/report\.txt/)
+    expect(card).not.toHaveTextContent(/damage\.png/)
+  })
+
+  it('refuses a file that is too large to attach', async () => {
+    const user = userEvent.setup()
+    seed(buyPolicy('p1', daysAgo(30)), '/claims')
+    renderApp()
+    const video = new File(['x'], 'video.jpg', { type: 'image/jpeg' })
+    Object.defineProperty(video, 'size', { value: 11 * 1024 * 1024 })
+
+    await user.upload(screen.getByLabelText(/photos and documents/i), video)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/video\.jpg is larger than 10 MB/i)
+    expect(screen.queryByRole('list', { name: /attached files/i })).not.toBeInTheDocument()
+  })
 })
 
 describe('Keeping data safe', () => {

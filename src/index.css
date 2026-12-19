@@ -407,9 +407,32 @@ textarea {
   margin-top: 1rem;
 }
 
-.backup-file input {
+.backup-file input,
+.file-input {
   font: inherit;
   max-width: 100%;
+}
+
+.attachment-list {
+  list-style: none;
+  margin: 0 0 1rem;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.attachment-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.button--small {
+  padding: 0.25rem 0.7rem;
+  font-size: 0.85rem;
 }
 
 .toolbar {

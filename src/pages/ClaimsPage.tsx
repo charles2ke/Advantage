@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ChangeEvent } from 'react'
 import { ErrorSummary } from '../components/ErrorSummary'
 import { StatusBadge } from '../components/StatusBadge'
 import { getProduct } from '../domain/catalog'
+import { CLAIM_ATTACHMENT_ACCEPT, readClaimFile, type ClaimDetails } from '../domain/claimEvidence'
 import {
   claimFilterLabels,
   claimStatusLabels,
@@ -9,12 +10,18 @@ import {
   matchesClaimFilter,
   remainingSumInsured,
   settlementAmount,
+  validateAttachments,
   validateClaimInput,
   type ClaimFilter,
   type ClaimInput,
 } from '../domain/claims'
-import { formatCurrency, formatDate, formatWholeCurrency } from '../domain/format'
-import type { Claim, ClaimStatus } from '../domain/types'
+import {
+  formatCurrency,
+  formatDate,
+  formatFileSize,
+  formatWholeCurrency,
+} from '../domain/format'
+import type { Claim, ClaimAttachment, ClaimStatus } from '../domain/types'
 import { navigate } from '../router'
 import { newId, useApp } from '../state/AppContext'
 
@@ -28,6 +35,26 @@ const transitionNotes: Record<ClaimStatus, string> = {
 
 const claimFilters = Object.keys(claimFilterLabels) as ClaimFilter[]
 
+const detailLabels: Record<keyof ClaimDetails, string> = {
+  policyNumber: 'policy',
+  incidentDate: 'date of the incident',
+  description: 'what happened',
+  amountClaimed: 'amount claimed',
+}
+
+/** What reading the chosen files filled in, shown so the customer knows to check it. */
+interface AutofillResult {
+  fileNames: string[]
+  filled: string[]
+  errors: string[]
+}
+
+function listOf(items: string[]): string {
+  return items.length <= 1
+    ? items.join('')
+    : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
+}
+
 export function ClaimsPage() {
   const { state, dispatch } = useApp()
   const claimablePolicies = state.policies.filter((policy) => policy.status !== 'cancelled')
@@ -36,6 +63,8 @@ export function ClaimsPage() {
   const [incidentDate, setIncidentDate] = useState('')
   const [description, setDescription] = useState('')
   const [amountClaimed, setAmountClaimed] = useState('')
+  const [attachments, setAttachments] = useState<ClaimAttachment[]>([])
+  const [autofill, setAutofill] = useState<AutofillResult | null>(null)
   const [errors, setErrors] = useState<string[]>([])
   const [submittedClaimId, setSubmittedClaimId] = useState<string | null>(null)
   const [filter, setFilter] = useState<ClaimFilter>('all')
@@ -46,12 +75,64 @@ export function ClaimsPage() {
     [state.claims, submittedClaimId],
   )
 
+  async function chooseFiles(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.target
+    const files = Array.from(input.files ?? [])
+    // Clearing the input lets the same file be chosen again after removing it.
+    input.value = ''
+    if (files.length === 0) {
+      return
+    }
+    const added = files.map(({ name, type, size }) => ({ name, type, size }))
+    const fileErrors = validateAttachments([...attachments, ...added])
+    if (fileErrors.length > 0) {
+      setAutofill({ fileNames: [], filled: [], errors: fileErrors })
+      return
+    }
+    setAttachments((current) => [...current, ...added])
+
+    const policyNumbers = claimablePolicies.map((policy) => policy.policyNumber)
+    const found: ClaimDetails = {}
+    for (const file of files) {
+      const details = await readClaimFile(file, policyNumbers)
+      for (const [key, value] of Object.entries(details) as [keyof ClaimDetails, never][]) {
+        found[key] ??= value
+      }
+    }
+
+    // Only empty fields are filled in, so nothing the customer typed is replaced.
+    const filled: string[] = []
+    if (found.policyNumber && !policyNumber) {
+      setPolicyNumber(found.policyNumber)
+      filled.push(detailLabels.policyNumber)
+    }
+    if (found.incidentDate && !incidentDate) {
+      setIncidentDate(found.incidentDate)
+      filled.push(detailLabels.incidentDate)
+    }
+    if (found.description && !description.trim()) {
+      setDescription(found.description)
+      filled.push(detailLabels.description)
+    }
+    if (found.amountClaimed !== undefined && !amountClaimed) {
+      setAmountClaimed(String(found.amountClaimed))
+      filled.push(detailLabels.amountClaimed)
+    }
+    setAutofill({ fileNames: files.map((file) => file.name), filled, errors: [] })
+  }
+
+  function removeAttachment(index: number) {
+    setAttachments((current) => current.filter((_, position) => position !== index))
+    setAutofill(null)
+  }
+
   function submitClaim() {
     const input: ClaimInput = {
       policyNumber,
       incidentDate,
       description,
       amountClaimed: Number(amountClaimed),
+      attachments,
     }
     const policy = state.policies.find((candidate) => candidate.policyNumber === policyNumber)
     const now = new Date()
@@ -67,6 +148,8 @@ export function ClaimsPage() {
     setIncidentDate('')
     setDescription('')
     setAmountClaimed('')
+    setAttachments([])
+    setAutofill(null)
   }
 
   return (
@@ -97,6 +180,70 @@ export function ClaimsPage() {
               </div>
             )}
 
+            <div className="field">
+              <label htmlFor="claimFiles">Photos and documents (optional)</label>
+              <input
+                id="claimFiles"
+                className="file-input"
+                type="file"
+                multiple
+                accept={CLAIM_ATTACHMENT_ACCEPT}
+                aria-describedby="claimFiles-help"
+                onChange={(event) => {
+                  void chooseFiles(event)
+                }}
+              />
+              <span id="claimFiles-help" className="field__help">
+                Add photos of the damage, receipts, invoices or reports, up to 10 MB each. We read
+                text files, PDFs and the date photos were taken to fill in the empty fields below.
+              </span>
+            </div>
+            {autofill && autofill.errors.length > 0 && (
+              <div className="alert alert--error" role="alert">
+                <strong>We could not add these files</strong>
+                <ul>
+                  {autofill.errors.map((error) => (
+                    <li key={error}>{error}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {autofill && autofill.errors.length === 0 && (
+              <div className="alert alert--info" role="status">
+                {autofill.filled.length > 0 ? (
+                  <p>
+                    We filled in the {listOf(autofill.filled)} from {listOf(autofill.fileNames)}.
+                    Check the details before you submit the claim.
+                  </p>
+                ) : (
+                  <p>
+                    We could not find any claim details to fill in from{' '}
+                    {listOf(autofill.fileNames)}, but {autofill.fileNames.length === 1 ? 'it is' : 'they are'}{' '}
+                    attached to the claim.
+                  </p>
+                )}
+              </div>
+            )}
+            {attachments.length > 0 && (
+              <ul className="attachment-list" aria-label="Attached files">
+                {attachments.map((attachment, index) => (
+                  <li key={`${attachment.name}-${index}`}>
+                    <span>
+                      {attachment.name}{' '}
+                      <span className="field__help">{formatFileSize(attachment.size)}</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="button button--secondary button--small"
+                      aria-label={`Remove ${attachment.name}`}
+                      onClick={() => removeAttachment(index)}
+                    >
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
             <div className="field">
               <label htmlFor="policyNumber">Policy</label>
               <select
@@ -276,6 +423,20 @@ function ClaimCard({
       </div>
 
       <p>{claim.description}</p>
+
+      {claim.attachments && claim.attachments.length > 0 && (
+        <div>
+          <strong>Photos and documents</strong>
+          <ul className="attachment-list">
+            {claim.attachments.map((attachment, index) => (
+              <li key={`${attachment.name}-${index}`}>
+                {attachment.name}{' '}
+                <span className="field__help">{formatFileSize(attachment.size)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <ol className="timeline">
         {claim.timeline.map((event) => (

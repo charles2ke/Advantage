@@ -44,3 +44,14 @@ export function formatPercent(rate: number): string {
 export function formatCount(count: number, singular: string, plural = `${singular}s`): string {
   return `${count} ${count === 1 ? singular : plural}`
 }
+
+/** A file size such as "820 bytes", "14 KB" or "1.2 MB". */
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) {
+    return formatCount(bytes, 'byte')
+  }
+  if (bytes < 1024 * 1024) {
+    return `${Math.round(bytes / 1024)} KB`
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}

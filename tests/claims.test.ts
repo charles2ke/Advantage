@@ -7,6 +7,7 @@ import {
   matchesClaimFilter,
   remainingSumInsured,
   settlementAmount,
+  validateAttachments,
   validateClaimInput,
   type ClaimInput,
 } from '../src/domain/claims'
@@ -109,6 +110,41 @@ describe('createClaim', () => {
     expect(claim.policyNumber).toBe(policy.policyNumber)
     expect(claim.timeline).toHaveLength(1)
     expect(claim.timeline[0].status).toBe('submitted')
+    expect(claim.attachments).toBeUndefined()
+  })
+
+  it('keeps the details of the photos and documents added', () => {
+    const photo = { name: 'damage.jpg', type: 'image/jpeg', size: 2048 }
+    const claim = createClaim(claimInput({ attachments: [photo] }), policy, {
+      id: 'claim-1',
+      sequence: 1,
+      now,
+    })
+
+    expect(claim.attachments).toEqual([photo])
+  })
+})
+
+describe('validateAttachments', () => {
+  const file = (size: number, name = 'damage.jpg') => ({ name, type: 'image/jpeg', size })
+
+  it('accepts up to ten files of up to 10 MB each', () => {
+    expect(validateAttachments(Array.from({ length: 10 }, () => file(10 * 1024 * 1024)))).toEqual([])
+  })
+
+  it('rejects too many files and files that are too large', () => {
+    expect(validateAttachments(Array.from({ length: 11 }, () => file(100)))).toEqual([
+      'Add no more than 10 photos or documents.',
+    ])
+    expect(validateAttachments([file(10 * 1024 * 1024 + 1, 'video.jpg')])).toEqual([
+      'video.jpg is larger than 10 MB.',
+    ])
+  })
+
+  it('is part of validating a claim', () => {
+    expect(
+      validateClaimInput(claimInput({ attachments: [file(11 * 1024 * 1024)] }), policy, now),
+    ).toEqual(['damage.jpg is larger than 10 MB.'])
   })
 })
 
