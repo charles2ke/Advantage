@@ -32,7 +32,7 @@ function isCurrent(navPath: string, segments: string[]): boolean {
 
 export function App() {
   const { path, segments } = useRoute()
-  const { state } = useApp()
+  const { state, saveFailed } = useApp()
   const { theme, toggleTheme } = useTheme()
   const section = segments[0] ?? ''
 
@@ -152,6 +152,15 @@ export function App() {
       </header>
 
       <main id="main-content" tabIndex={-1}>
+        {saveFailed && (
+          <div className="alert alert--error save-warning" role="alert">
+            <strong>Your latest changes could not be saved in this browser.</strong>
+            <p>
+              Storage may be full or switched off, so they will be lost when this page is closed.{' '}
+              <a href="#/admin">Download a backup</a> to keep a copy.
+            </p>
+          </div>
+        )}
         {page}
       </main>
 

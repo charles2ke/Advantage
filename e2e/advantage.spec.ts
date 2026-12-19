@@ -182,6 +182,67 @@ test.describe('Advantage insurance platform', () => {
     await expect(page.getByText('ADV-AUTO-000001')).toBeVisible()
   })
 
+  test('a change that cannot be saved is reported', async ({ page }) => {
+    await buyMotorPolicy(page)
+    // Simulate a browser whose storage for this site is full.
+    await page.addInitScript(() => {
+      const setItem = Storage.prototype.setItem
+      Storage.prototype.setItem = function (key: string, value: string) {
+        if (key === 'advantage.state.v1') {
+          throw new DOMException('Quota exceeded', 'QuotaExceededError')
+        }
+        setItem.call(this, key, value)
+      }
+    })
+    await page.goto('/#/policies')
+    await page.reload()
+    await expect(page.getByText('ADV-AUTO-000001')).toBeVisible()
+    await expect(page.getByText('could not be saved')).toHaveCount(0)
+
+    await page.getByRole('button', { name: 'Cancel policy' }).click()
+    await page
+      .getByRole('group', { name: 'Confirm cancellation' })
+      .getByRole('button', { name: 'Yes, cancel' })
+      .click()
+
+    const warning = page.getByRole('alert').filter({ hasText: 'could not be saved' })
+    await expect(warning).toContainText('Your latest changes could not be saved in this browser.')
+    await warning.screenshot({ path: 'docs/screenshots/19-save-warning.png' })
+
+    await warning.getByRole('link', { name: 'Download a backup' }).click()
+    await expect(page.getByRole('button', { name: 'Download a backup' })).toBeVisible()
+  })
+
+  test('the site only runs its own scripts and styles', async ({ page }) => {
+    await page.addInitScript(() => {
+      const violations: string[] = []
+      Object.assign(window, { cspViolations: violations })
+      document.addEventListener('securitypolicyviolation', (event) => {
+        violations.push(`${event.violatedDirective} ${event.blockedURI}`)
+      })
+    })
+
+    await buyMotorPolicy(page)
+    for (const path of ['/', '/#/policies', '/#/policies/ADV-AUTO-000001', '/#/claims', '/#/admin']) {
+      await page.goto(path)
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
+      expect(await page.evaluate(() => (window as unknown as { cspViolations: string[] }).cspViolations)).toEqual([])
+    }
+
+    await expect(page.locator('meta[http-equiv="Content-Security-Policy"]')).toHaveAttribute(
+      'content',
+      /script-src 'self'/,
+    )
+    // An injected inline script is refused.
+    const ran = await page.evaluate(() => {
+      const script = document.createElement('script')
+      script.textContent = 'window.injected = true'
+      document.body.append(script)
+      return (window as unknown as { injected?: boolean }).injected === true
+    })
+    expect(ran).toBe(false)
+  })
+
   test('a policy schedule can be viewed and printed', async ({ page }) => {
     await buyMotorPolicy(page)
 

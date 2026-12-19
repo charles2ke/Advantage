@@ -84,8 +84,13 @@ claim against it. It runs entirely in the browser — no backend, no database an
   effects. Animations are switched off for people who ask their device to reduce motion.
 - **Persistence** — quotes, policies and claims are stored in the browser's local storage, so the
   platform runs as a static site with no backend. Data saved by earlier versions is checked and
-  upgraded when it is loaded, and changes made in one tab appear in the other open tabs
-  (`src/state/storage.ts`, `src/state/AppProvider.tsx`).
+  upgraded when it is loaded, and changes made in one tab appear in the other open tabs. The app
+  asks the browser to keep its storage when the device runs low on space, warns on every page when
+  a change could not be saved (for example because storage is full) so a backup can be downloaded
+  first, and sets aside saved data it cannot read instead of overwriting it (under the
+  `advantage.state.v1.unreadable` key). Policies and claims are looked up through indexes that are
+  rebuilt only when the records change (`src/state/storage.ts`, `src/state/AppProvider.tsx`,
+  `src/state/selectors.ts`).
 
 ## Quick start
 
@@ -306,9 +311,9 @@ Any other static host works too: build the app and serve the contents of `dist/`
 | --- | --- |
 | ![Backup and restore](docs/screenshots/14-backup-restore.png) | ![Returning customer](docs/screenshots/15-quote-prefill.png) |
 
-| Claim filled in from its documents |
-| --- |
-| ![Claim filled in from its documents](docs/screenshots/16-claim-attachments.png) |
+| Claim filled in from its documents | Warning when a change cannot be saved |
+| --- | --- |
+| ![Claim filled in from its documents](docs/screenshots/16-claim-attachments.png) | ![Warning when a change cannot be saved](docs/screenshots/19-save-warning.png) |
 
 | Dark mode | On a phone |
 | --- | --- |
@@ -330,7 +335,13 @@ and add tests alongside the existing suites in `tests/`.
 ## Security
 
 Advantage stores everything in your browser and calls only public, keyless APIs, so there are no
-credentials to manage. To report a vulnerability, see [SECURITY.md](SECURITY.md).
+credentials to manage. Stored data is validated field by field whenever it is loaded or restored,
+and claim attachments are never stored, only their name, type and size. The built site sets a
+Content Security Policy (`vite.config.ts`) that only lets the site's own scripts and styles run, so
+injected markup cannot run code that reads the stored data. The data is not encrypted: with no
+account or password there is no secret to encrypt it with, so anyone who can use this browser
+profile can see it. Use **Clear all data** in the admin portal on a shared device. To report a
+vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## License
 

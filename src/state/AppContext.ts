@@ -5,11 +5,14 @@ import { emptyState, type AppState } from './storage'
 export interface AppContextValue {
   state: AppState
   dispatch: Dispatch<AppAction>
+  /** True when the latest changes could not be saved in this browser. */
+  saveFailed: boolean
 }
 
 export const AppContext = createContext<AppContextValue>({
   state: emptyState,
   dispatch: () => undefined,
+  saveFailed: false,
 })
 
 export function useApp(): AppContextValue {

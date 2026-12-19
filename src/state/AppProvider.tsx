@@ -1,18 +1,28 @@
-import { useEffect, useMemo, useReducer, useRef, type ReactNode } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import { AppContext } from './AppContext'
 import { appReducer } from './appReducer'
-import { loadState, saveState, STORAGE_KEY, type AppState } from './storage'
+import {
+  loadState,
+  requestPersistentStorage,
+  saveState,
+  STORAGE_KEY,
+  type AppState,
+} from './storage'
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(appReducer, undefined, () => loadState())
   // State read from storage after another tab saved it does not need saving again.
   const stateFromStorage = useRef<AppState | null>(null)
+  const [saveFailed, setSaveFailed] = useState(false)
 
   useEffect(() => {
-    if (state !== stateFromStorage.current) {
-      saveState(state)
-    }
+    // State read from storage is already saved, so nothing is waiting to be kept.
+    setSaveFailed(state === stateFromStorage.current ? false : !saveState(state))
   }, [state])
+
+  useEffect(() => {
+    void requestPersistentStorage()
+  }, [])
 
   useEffect(() => {
     function handleStorage(event: StorageEvent) {
@@ -27,7 +37,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('storage', handleStorage)
   }, [])
 
-  const value = useMemo(() => ({ state, dispatch }), [state])
+  const value = useMemo(() => ({ state, dispatch, saveFailed }), [state, saveFailed])
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>
 }

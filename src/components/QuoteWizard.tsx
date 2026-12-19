@@ -5,7 +5,7 @@ import { quoteStatus, ratePremium, validateApplicant, validateQuoteInput } from 
 import type { Applicant, Product, QuoteInput } from '../domain/types'
 import { navigate } from '../router'
 import { newId, useApp } from '../state/AppContext'
-import { savedApplicant } from '../state/selectors'
+import { policyForQuote, savedApplicant } from '../state/selectors'
 import { AddressLookupField } from './AddressLookupField'
 import { ErrorSummary } from './ErrorSummary'
 import { CurrencyConverter } from './CurrencyConverter'
@@ -57,9 +57,7 @@ export function QuoteWizard({ product }: { product: Product }) {
 
   const livePremium = useMemo(() => ratePremium(input, new Date(), state.settings), [input, state.settings])
   const quote = state.quotes.find((candidate) => candidate.id === quoteId)
-  const policy = quote
-    ? state.policies.find((candidate) => candidate.quoteReference === quote.reference)
-    : undefined
+  const policy = quote ? policyForQuote(state, quote.reference) : undefined
   const status = quote ? quoteStatus(quote, state.settings, new Date()) : undefined
 
   function updateApplicant(patch: Partial<Applicant>) {
