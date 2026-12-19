@@ -121,6 +121,43 @@ describe('Advantage platform', () => {
     expect(document.documentElement.dataset.theme).toBe('dark')
   })
 
+  it('keeps a theme choice when storage writes fail', async () => {
+    let onChange: (() => void) | undefined
+    const query = {
+      matches: false,
+      addEventListener: (_type: string, listener: () => void) => {
+        onChange = listener
+      },
+      removeEventListener: vi.fn(),
+    } as unknown as MediaQueryList
+    vi.stubGlobal('matchMedia', vi.fn(() => query))
+    const originalSetItem = Storage.prototype.setItem
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === THEME_STORAGE_KEY) {
+        throw new Error('Storage unavailable')
+      }
+      originalSetItem.call(this, key, value)
+    })
+
+    try {
+      const user = userEvent.setup()
+      renderApp()
+      const toggle = screen.getByRole('button', { name: 'Dark mode' })
+
+      await user.click(toggle)
+      await user.click(toggle)
+      query.matches = true
+      expect(onChange).toBeDefined()
+      act(() => onChange?.())
+
+      expect(toggle).toHaveAttribute('aria-pressed', 'false')
+      expect(document.documentElement.dataset.theme).toBe('light')
+    } finally {
+      setItem.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('starts each page at the top so the sticky header does not cover its title', async () => {
     const user = userEvent.setup()
     renderApp()

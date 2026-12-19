@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 export type Theme = 'light' | 'dark'
 
@@ -36,6 +36,7 @@ export function applyTheme(theme: Theme): void {
 
 export function useTheme(): { theme: Theme; toggleTheme: () => void } {
   const [theme, setTheme] = useState<Theme>(resolveTheme)
+  const hasChosenTheme = useRef(false)
 
   useEffect(() => {
     applyTheme(theme)
@@ -48,7 +49,7 @@ export function useTheme(): { theme: Theme; toggleTheme: () => void } {
       return
     }
     const onChange = () => {
-      if (!storedTheme()) {
+      if (!hasChosenTheme.current && !storedTheme()) {
         setTheme(systemTheme())
       }
     }
@@ -57,6 +58,7 @@ export function useTheme(): { theme: Theme; toggleTheme: () => void } {
   }, [])
 
   const toggleTheme = useCallback(() => {
+    hasChosenTheme.current = true
     setTheme((current) => {
       const next = current === 'dark' ? 'light' : 'dark'
       try {
