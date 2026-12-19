@@ -325,4 +325,35 @@ test.describe('Advantage insurance platform', () => {
     await expect(page.getByLabel('Full name')).toHaveValue('Alex Turner')
     await captureFullPage(page, '15-quote-prefill')
   })
+
+  test('photos and documents fill in a claim and stay with it', async ({ page }) => {
+    await buyMotorPolicy(page)
+    await page.getByRole('link', { name: 'Claims' }).click()
+
+    await page.getByLabel('Photos and documents (optional)').setInputFiles([
+      {
+        name: 'repair-estimate.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from(
+          [
+            'Policy number: ADV-AUTO-000001',
+            `Date of incident: ${today}`,
+            'Description: Rear ended at a set of traffic lights on the ring road, no injuries.',
+            'Total: £2,400.00',
+          ].join('\n'),
+        ),
+      },
+      { name: 'rear-bumper.png', mimeType: 'image/png', buffer: Buffer.alloc(48 * 1024) },
+    ])
+
+    await expect(page.getByText(/We filled in the policy, date of the incident/)).toBeVisible()
+    await expect(page.getByLabel('Policy', { exact: true })).toHaveValue('ADV-AUTO-000001')
+    await expect(page.getByLabel('Date of the incident')).toHaveValue(today)
+    await expect(page.getByLabel('Amount claimed')).toHaveValue('2400')
+    await captureFullPage(page, '16-claim-attachments')
+
+    await page.getByRole('button', { name: 'Submit claim' }).click()
+    await expect(page.getByText('Claim CLM-000001 submitted.')).toBeVisible()
+    await expect(page.getByRole('article')).toContainText('rear-bumper.png')
+  })
 })

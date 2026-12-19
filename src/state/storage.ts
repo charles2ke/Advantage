@@ -11,6 +11,7 @@ import {
 import type {
   Applicant,
   Claim,
+  ClaimAttachment,
   ClaimEvent,
   ClaimStatus,
   Policy,
@@ -168,6 +169,20 @@ function isClaimEvent(value: unknown): value is ClaimEvent {
   )
 }
 
+function isClaimAttachment(value: unknown): value is ClaimAttachment {
+  return (
+    isRecord(value) &&
+    isString(value.name) &&
+    isString(value.type) &&
+    isFiniteNumber(value.size) &&
+    value.size >= 0
+  )
+}
+
+function isClaimAttachments(value: unknown): value is ClaimAttachment[] {
+  return Array.isArray(value) && value.every(isClaimAttachment)
+}
+
 function isOptional<T>(value: unknown, guard: (candidate: unknown) => candidate is T): boolean {
   return value === undefined || guard(value)
 }
@@ -219,7 +234,8 @@ function isClaim(value: unknown): value is Claim {
     isString(value.createdAt) &&
     Array.isArray(value.timeline) &&
     value.timeline.every(isClaimEvent) &&
-    isOptional(value.settledAmount, isFiniteNumber)
+    isOptional(value.settledAmount, isFiniteNumber) &&
+    isOptional(value.attachments, isClaimAttachments)
   )
 }
 

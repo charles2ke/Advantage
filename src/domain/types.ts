@@ -130,6 +130,15 @@ export interface ClaimEvent {
   at: string
 }
 
+/** A photo or document added to a claim. Only its details are kept, not its contents. */
+export interface ClaimAttachment {
+  name: string
+  /** MIME type reported by the browser; can be empty. */
+  type: string
+  /** Size in bytes. */
+  size: number
+}
+
 export interface Claim {
   id: string
   reference: string
@@ -143,4 +152,6 @@ export interface Claim {
   timeline: ClaimEvent[]
   /** Amount paid to the policyholder. Only set once the claim is settled. */
   settledAmount?: number
+  /** Photos and documents added when the claim was made. */
+  attachments?: ClaimAttachment[]
 }

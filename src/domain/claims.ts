@@ -1,12 +1,32 @@
 import { startOfDay } from './dates'
 import { formatCurrency } from './format'
-import type { Claim, ClaimStatus, Policy } from './types'
+import type { Claim, ClaimAttachment, ClaimStatus, Policy } from './types'
 
 export interface ClaimInput {
   policyNumber: string
   incidentDate: string
   description: string
   amountClaimed: number
+  /** Photos and documents supporting the claim. */
+  attachments?: ClaimAttachment[]
+}
+
+export const MAX_CLAIM_ATTACHMENTS = 10
+/** Largest photo or document that can be added to a claim, in bytes. */
+export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+
+/** Problems with the photos and documents added to a claim. */
+export function validateAttachments(attachments: ClaimAttachment[]): string[] {
+  const errors: string[] = []
+  if (attachments.length > MAX_CLAIM_ATTACHMENTS) {
+    errors.push(`Add no more than ${MAX_CLAIM_ATTACHMENTS} photos or documents.`)
+  }
+  for (const attachment of attachments) {
+    if (attachment.size > MAX_ATTACHMENT_BYTES) {
+      errors.push(`${attachment.name} is larger than 10 MB.`)
+    }
+  }
+  return errors
 }
 
 export const claimStatusLabels: Record<ClaimStatus, string> = {
@@ -98,6 +118,8 @@ export function validateClaimInput(
     }
   }
 
+  errors.push(...validateAttachments(input.attachments ?? []))
+
   return errors
 }
 
@@ -124,6 +146,11 @@ export function createClaim(
         at: now.toISOString(),
       },
     ],
+    ...(input.attachments?.length
+      ? {
+          attachments: input.attachments.map(({ name, type, size }) => ({ name, type, size })),
+        }
+      : {}),
   }
 }
 
