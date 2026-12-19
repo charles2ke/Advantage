@@ -138,11 +138,11 @@ export function extractClaimDetails(text: string, policyNumbers: string[]): Clai
   details.incidentDate ??= findDate(text)
   if (details.amountClaimed === undefined) {
     // Without a labelled amount, the largest sum in the document is usually its total.
-    const amounts = [...text.matchAll(currencyAmountPattern)]
-      .map((match) => readAmount(match))
-      .filter((amount): amount is number => amount !== undefined)
-    if (amounts.length > 0) {
-      details.amountClaimed = Math.max(...amounts)
+    for (const match of text.matchAll(currencyAmountPattern)) {
+      const amount = readAmount(match)
+      if (amount !== undefined && (details.amountClaimed === undefined || amount > details.amountClaimed)) {
+        details.amountClaimed = amount
+      }
     }
   }
   if (!details.description && firstPlainLine) {

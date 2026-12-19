@@ -215,4 +215,15 @@ describe('readClaimFile', () => {
     expect(await readClaimFile(note, policies)).toEqual({ amountClaimed: 300 })
     expect(await readClaimFile(image, policies)).toEqual({})
   })
+
+  it('reads files containing more amounts than the argument limit', async () => {
+    const text = `Policy: ADV-AUTO-000001\nDate: 20/05/2026\n${'£1 '.repeat(200_000)}£9,999`
+    const file = new File([text], 'amounts.txt', { type: 'text/plain' })
+
+    expect(await readClaimFile(file, policies)).toMatchObject({
+      policyNumber: 'ADV-AUTO-000001',
+      incidentDate: '2026-05-20',
+      amountClaimed: 9999,
+    })
+  })
 })
