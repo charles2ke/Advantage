@@ -37,7 +37,9 @@ claim against it. It runs entirely in the browser — no backend, no database an
 ## Features
 
 - **Product catalogue** — motor, home, life and travel cover, each with its own rating factors,
-  optional extras and excess options (`src/domain/catalog.ts`).
+  optional extras and excess options (`src/domain/catalog.ts`). Each type of insurance has its own
+  colour-coded illustration — a car, a house, a heart and a plane — shown on the product cards,
+  the quote page and the policy and saved quote records (`src/components/ProductIcon.tsx`).
 - **Quoting** — a three step wizard collects the applicant details, the cover options and the
   answers to the risk questions, and prices the risk live as you type. Returning customers find
   their details filled in from their last quote, with a button to clear them
@@ -135,7 +137,7 @@ CI runs `npm run lint`, `npm test` and `npm run build` on every push to `main` b
 src/domain       pure business logic: catalogue, rating, policies, claims, settings, dates, formatting
 src/integrations clients for the external services the platform calls
 src/state        reducer, selectors, React context provider, local storage persistence and backups
-src/components   reusable UI: quote wizard, premium summary, product card, status badge, confirm panel
+src/components   reusable UI: quote wizard, premium summary, product card and icon, status badge, confirm panel
 src/pages        home, quote, policies, policy schedule, claims and admin pages
 src/router.ts    minimal hash router so the app deploys as static files
 tests            Vitest unit and component tests

@@ -101,6 +101,18 @@ describe('Advantage platform', () => {
     expect(screen.getByRole('heading', { name: 'Travel insurance' })).toBeInTheDocument()
   })
 
+  it('illustrates each type of insurance with its own decorative graphic', () => {
+    renderApp()
+
+    for (const productId of ['auto', 'home', 'life', 'travel']) {
+      const icon = screen.getByTestId(`product-icon-${productId}`)
+      const svg = icon.querySelector('svg')
+      expect(svg).not.toBeNull()
+      expect(svg).toHaveAttribute('aria-hidden', 'true')
+      expect(svg!.children.length).toBeGreaterThan(0)
+    }
+  })
+
   it('blocks the quote journey until the applicant details are valid', async () => {
     const user = userEvent.setup()
     renderApp()

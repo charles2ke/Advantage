@@ -269,6 +269,60 @@ main:focus {
   margin-top: auto;
 }
 
+.product-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  align-self: flex-start;
+  padding: 0.5rem;
+  border-radius: var(--radius);
+  color: var(--product-colour);
+  background: var(--product-soft);
+}
+
+.product-icon svg {
+  display: block;
+}
+
+.product-icon__fill {
+  fill: var(--product-soft-strong);
+}
+
+.product-icon--auto {
+  --product-colour: #0b5fff;
+  --product-soft: #eaf1ff;
+  --product-soft-strong: #c9dbff;
+}
+
+.product-icon--home {
+  --product-colour: #0f7b52;
+  --product-soft: #e5f5ee;
+  --product-soft-strong: #bfe6d3;
+}
+
+.product-icon--life {
+  --product-colour: #b3261e;
+  --product-soft: #fdeceb;
+  --product-soft-strong: #f7c5c1;
+}
+
+.product-icon--travel {
+  --product-colour: #8a5a00;
+  --product-soft: #fdf1da;
+  --product-soft-strong: #f6dca6;
+}
+
+.page__title {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.page__title .product-icon {
+  align-self: center;
+}
+
 .stat {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -731,6 +785,10 @@ legend {
   gap: 1rem;
   align-items: flex-start;
   flex-wrap: wrap;
+}
+
+.record__title {
+  flex: 1;
 }
 
 .record__meta {
