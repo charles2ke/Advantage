@@ -125,6 +125,12 @@ describe('extractClaimDetails', () => {
     expect(extractClaimDetails('Policy ADV-LIFE-000009', policies).policyNumber).toBeUndefined()
   })
 
+  it('reads long lines in linear time', () => {
+    const started = performance.now()
+    extractClaimDetails(`a: x${' '.repeat(200_000)}y`, policies)
+    expect(performance.now() - started).toBeLessThan(1000)
+  })
+
   it('finds nothing in unrelated text', () => {
     expect(extractClaimDetails('hello', policies)).toEqual({})
   })
@@ -156,6 +162,20 @@ describe('readPdfText', () => {
       expect(text).toContain('Description: Rear bumper replaced after a collision (no injuries).')
       expect(text).toContain('Total: £1,250.00')
     }
+  })
+})
+
+describe('readPdfText with hostile files', () => {
+  it('does not hang on unterminated text arrays', async () => {
+    const started = performance.now()
+    await readPdfText(pdf(`BT [ ${'()'.repeat(5000)} ] 0 d ${'('.repeat(20_000)}`, false))
+    expect(performance.now() - started).toBeLessThan(1000)
+  })
+
+  it('stops reading a stream that inflates to a huge size', async () => {
+    const content = `BT (${'A'.repeat(30 * 1024 * 1024)}) Tj ET`
+    const text = await readPdfText(pdf(content, true))
+    expect(text.length).toBeLessThanOrEqual(20 * 1024 * 1024)
   })
 })
 

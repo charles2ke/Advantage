@@ -1,4 +1,4 @@
-import { useMemo, useState, type ChangeEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { ErrorSummary } from '../components/ErrorSummary'
 import { StatusBadge } from '../components/StatusBadge'
 import { getProduct } from '../domain/catalog'
@@ -66,6 +66,13 @@ export function ClaimsPage() {
   const [attachments, setAttachments] = useState<ClaimAttachment[]>([])
   const [autofill, setAutofill] = useState<AutofillResult | null>(null)
   const [errors, setErrors] = useState<string[]>([])
+  // Reading files is asynchronous, so the latest form values are kept here for when it finishes.
+  const form = useRef({ policyNumber, incidentDate, description, amountClaimed })
+  useEffect(() => {
+    form.current = { policyNumber, incidentDate, description, amountClaimed }
+  })
+  /** Bumped whenever a pending read should no longer fill anything in. */
+  const fileRead = useRef(0)
   const [submittedClaimId, setSubmittedClaimId] = useState<string | null>(null)
   const [filter, setFilter] = useState<ClaimFilter>('all')
   const selectedPolicy = claimablePolicies.find((policy) => policy.policyNumber === policyNumber)
@@ -90,6 +97,8 @@ export function ClaimsPage() {
       return
     }
     setAttachments((current) => [...current, ...added])
+    fileRead.current += 1
+    const read = fileRead.current
 
     const policyNumbers = claimablePolicies.map((policy) => policy.policyNumber)
     const found: ClaimDetails = {}
@@ -104,7 +113,11 @@ export function ClaimsPage() {
       }
     }
 
+    if (read !== fileRead.current) {
+      return
+    }
     // Only empty fields are filled in, so nothing the customer typed is replaced.
+    const { policyNumber, incidentDate, description, amountClaimed } = form.current
     const filled: (keyof ClaimDetails)[] = []
     if (found.policyNumber && !policyNumber) {
       setPolicyNumber(found.policyNumber)
@@ -134,6 +147,7 @@ export function ClaimsPage() {
   }
 
   function removeAttachment(index: number) {
+    fileRead.current += 1
     setAttachments((current) => current.filter((_, position) => position !== index))
     setAutofill(null)
   }
@@ -154,6 +168,7 @@ export function ClaimsPage() {
     if (found.length > 0 || !policy) {
       return
     }
+    fileRead.current += 1
     const id = newId()
     dispatch({ type: 'claim/created', id, input, now: now.toISOString() })
     setSubmittedClaimId(id)

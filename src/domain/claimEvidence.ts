@@ -90,7 +90,7 @@ const amountLabels = [
   /^(amount|estimate|repair cost|cost|price)$/,
 ]
 
-const labelledLine = /^\s*([a-z][a-z ()/.]{0,40}?)\s*:\s*(.+?)\s*$/i
+const labelledLine = /^\s*([a-z][a-z ()/.]{0,40}?)\s*:(.*)$/i
 
 /**
  * Picks out claim details from the text of a document such as a repair
@@ -112,7 +112,8 @@ export function extractClaimDetails(text: string, policyNumbers: string[]): Clai
   let firstPlainLine: string | undefined
   for (const line of text.split(/\r?\n/)) {
     const labelled = labelledLine.exec(line)
-    if (!labelled) {
+    const value = labelled?.[2].trim()
+    if (!labelled || !value) {
       const plain = line.trim()
       if (!firstPlainLine && plain.length >= 20 && /[a-z]/i.test(plain) && plain.includes(' ')) {
         firstPlainLine = plain
@@ -120,7 +121,6 @@ export function extractClaimDetails(text: string, policyNumbers: string[]): Clai
       continue
     }
     const label = labelled[1].toLowerCase().replace(/\s+/g, ' ').replace(/\.$/, '').trim()
-    const value = labelled[2]
     if (!details.incidentDate && dateLabels.test(label)) {
       details.incidentDate = findDate(value)
     } else if (!details.description && descriptionLabels.test(label)) {
@@ -239,7 +239,10 @@ function latin1(bytes: Uint8Array): string {
   return text
 }
 
-async function inflate(data: Uint8Array): Promise<Uint8Array> {
+/** Most text read out of one PDF, so a small file that inflates hugely cannot exhaust memory. */
+const MAX_PDF_TEXT_BYTES = 20 * 1024 * 1024
+
+async function inflate(data: Uint8Array, limit: number): Promise<Uint8Array> {
   const source = new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(data)
@@ -250,18 +253,25 @@ async function inflate(data: Uint8Array): Promise<Uint8Array> {
     .pipeThrough(new DecompressionStream('deflate') as unknown as TransformStream<Uint8Array, Uint8Array>)
     .getReader()
   const chunks: Uint8Array[] = []
+  let total = 0
   try {
     for (let read = await reader.read(); !read.done; read = await reader.read()) {
       chunks.push(read.value)
+      total += read.value.length
+      if (total >= limit) {
+        await reader.cancel()
+        break
+      }
     }
   } catch {
     // Bytes left over after the compressed data (such as a line break) end the stream early.
   }
-  const output = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0))
+  const output = new Uint8Array(Math.min(total, limit))
   let offset = 0
   for (const chunk of chunks) {
-    output.set(chunk, offset)
-    offset += chunk.length
+    const part = chunk.subarray(0, output.length - offset)
+    output.set(part, offset)
+    offset += part.length
   }
   return output
 }
@@ -280,22 +290,78 @@ function decodePdfString(value: string): string {
   })
 }
 
-const textOperatorPattern =
-  /\[((?:\((?:\\[\s\S]|[^\\)])*\)|[^\]])*)\]\s*TJ|\(((?:\\[\s\S]|[^\\)])*)\)\s*(?:Tj|'|")|\b(T\*|Td|TD|Tm|ET)\b/g
+const lineOperators = new Set(['T*', 'Td', 'TD', 'Tm', 'ET'])
+const numberToken = /-?\d*\.?\d+/y
+const operatorToken = /[A-Za-z'"*]+/y
 
-/** The text shown by a PDF content stream, with a line break for each new line of text. */
+/**
+ * The text shown by a PDF content stream, with a line break for each new line
+ * of text. A single pass scanner rather than a regular expression keeps the
+ * time linear on untrusted files.
+ */
 function contentText(content: string): string {
   let text = ''
-  for (const match of content.matchAll(textOperatorPattern)) {
-    if (match[1] !== undefined) {
-      // Large negative adjustments between the parts of a TJ array are word spaces.
-      for (const part of match[1].matchAll(/\(((?:\\[\s\S]|[^\\)])*)\)|(-?\d+(?:\.\d+)?)/g)) {
-        text += part[1] !== undefined ? decodePdfString(part[1]) : Number(part[2]) <= -200 ? ' ' : ''
-      }
-    } else if (match[2] !== undefined) {
-      text += decodePdfString(match[2])
-    } else if (text && !text.endsWith('\n')) {
+  let shown: string | undefined
+  let array: string | undefined
+  const newLine = () => {
+    if (text && !text.endsWith('\n')) {
       text += '\n'
+    }
+  }
+  let index = 0
+  while (index < content.length) {
+    const character = content[index]
+    if (character === '(') {
+      // A literal string: balanced parentheses nest, a backslash escapes the next character.
+      let depth = 1
+      let cursor = index + 1
+      for (; cursor < content.length; cursor += 1) {
+        const next = content[cursor]
+        if (next === '\\') {
+          cursor += 1
+        } else if (next === '(') {
+          depth += 1
+        } else if (next === ')' && --depth === 0) {
+          break
+        }
+      }
+      const value = decodePdfString(content.slice(index + 1, cursor))
+      if (array === undefined) {
+        shown = value
+      } else {
+        array += value
+      }
+      index = cursor + 1
+    } else if (character === '[') {
+      array = ''
+      index += 1
+    } else if (character === ']') {
+      shown = array
+      array = undefined
+      index += 1
+    } else if (array !== undefined && /[-\d.]/.test(character)) {
+      numberToken.lastIndex = index
+      const number = numberToken.exec(content)
+      // Large negative adjustments between the parts of a TJ array are word spaces.
+      if (number && Number(number[0]) <= -200) {
+        array += ' '
+      }
+      index = number ? numberToken.lastIndex : index + 1
+    } else if (/[A-Za-z'"*]/.test(character)) {
+      operatorToken.lastIndex = index
+      const operator = (operatorToken.exec(content) as RegExpExecArray)[0]
+      if (operator === "'" || operator === '"') {
+        newLine()
+      }
+      if (['Tj', 'TJ', "'", '"'].includes(operator) && shown !== undefined) {
+        text += shown
+      } else if (lineOperators.has(operator)) {
+        newLine()
+      }
+      shown = undefined
+      index = operatorToken.lastIndex
+    } else {
+      index += 1
     }
   }
   return text
@@ -309,8 +375,9 @@ function contentText(content: string): string {
 export async function readPdfText(bytes: Uint8Array): Promise<string> {
   const raw = latin1(bytes)
   const pages: string[] = []
+  let budget = MAX_PDF_TEXT_BYTES
   const streamStart = /\bstream\r?\n/g
-  for (let match = streamStart.exec(raw); match; match = streamStart.exec(raw)) {
+  for (let match = streamStart.exec(raw); match && budget > 0; match = streamStart.exec(raw)) {
     const start = match.index + match[0].length
     const end = raw.indexOf('endstream', start)
     if (end < 0) {
@@ -324,12 +391,13 @@ export async function readPdfText(bytes: Uint8Array): Promise<string> {
       if (typeof DecompressionStream === 'undefined') {
         continue
       }
-      content = latin1(await inflate(bytes.subarray(start, end)))
+      content = latin1(await inflate(bytes.subarray(start, end), budget))
     } else if (dictionary.includes('/Filter')) {
       continue
     } else {
       content = raw.slice(start, end)
     }
+    budget -= content.length
     if (content.includes('BT')) {
       pages.push(contentText(content))
     }
