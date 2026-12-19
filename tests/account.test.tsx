@@ -8,13 +8,18 @@ import { AppProvider } from '../src/state/AppProvider'
 import { emptyState, saveState, STORAGE_KEY } from '../src/state/storage'
 import { ACCOUNT_KEY, VAULT_KEY } from '../src/state/vault'
 
+const hooks = vi.hoisted(() => ({ whileDeriving: undefined as (() => Promise<void>) | undefined }))
+
 // Few PBKDF2 iterations keep the tests quick; the app uses PASSWORD_ITERATIONS.
 vi.mock('../src/state/vault', async (importOriginal) => {
   const vault = await importOriginal<typeof import('../src/state/vault')>()
   return {
     ...vault,
-    createAccount: (name: string, password: string) =>
-      vault.createAccount(name, password, new Date(), 1000),
+    createAccount: async (name: string, password: string) => {
+      const created = await vault.createAccount(name, password, new Date(), 1000)
+      await hooks.whileDeriving?.()
+      return created
+    },
   }
 })
 
@@ -151,6 +156,34 @@ describe('Account and encryption', () => {
     ).toBeInTheDocument()
     await user.click(screen.getByRole('link', { name: /policies/i }))
     expect(screen.queryByText('ADV-AUTO-000001')).not.toBeInTheDocument()
+  })
+
+  it('keeps an account another tab created while this one was deriving its key', async () => {
+    const { createAccount: create, encryptState } = await vi.importActual<
+      typeof import('../src/state/vault')
+    >('../src/state/vault')
+    const other = await create('Ana', 'another long password', new Date(), 1000)
+    const otherVault = await encryptState(emptyState, other.dataKey)
+    hooks.whileDeriving = async () => {
+      localStorage.setItem(VAULT_KEY, otherVault)
+      localStorage.setItem(ACCOUNT_KEY, JSON.stringify(other.account))
+    }
+    const user = userEvent.setup()
+    window.location.hash = '/account'
+    renderApp()
+
+    try {
+      await user.type(screen.getByLabelText('Your name'), 'Sam Okafor')
+      await user.type(screen.getByLabelText('Password'), PASSWORD)
+      await user.type(screen.getByLabelText('Confirm password'), PASSWORD)
+      await user.click(screen.getByRole('button', { name: 'Create account and encrypt my data' }))
+
+      expect(await screen.findByText(/created in another tab/)).toBeInTheDocument()
+      expect(localStorage.getItem(VAULT_KEY)).toBe(otherVault)
+      expect(JSON.parse(localStorage.getItem(ACCOUNT_KEY)!).name).toBe('Ana')
+    } finally {
+      hooks.whileDeriving = undefined
+    }
   })
 
   it('says when passkeys are not available in this browser', async () => {

@@ -181,6 +181,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const created = await createAccountKeys(name, password)
         const current = stateRef.current
         const sealed = await encryptState(current, created.dataKey)
+        // Another tab may have created an account while the password key was being derived.
+        if (accountRef.current || loadAccount(storage)) {
+          throw new VaultError(
+            'An account was created in another tab. Unlock it with that account’s password.',
+          )
+        }
         try {
           storage.setItem(VAULT_KEY, sealed)
           storage.setItem(ACCOUNT_KEY, JSON.stringify(created.account))
@@ -225,8 +231,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
           rpName: stateRef.current.settings.brandName,
           label: `Passkey ${account.passkeys.length + 1}`,
         })
-        writeAccount(updated)
-        setAccount(updated)
+        // The passkey prompt can stay open for a while; another tab may have locked, deleted or
+        // replaced the account meanwhile, and its record must not be overwritten with this one.
+        const stored = loadAccount(browserStorage())
+        if (dataKey.current !== key || !stored || stored.createdAt !== account.createdAt) {
+          throw new VaultError('The account changed in another tab. The passkey was not added.')
+        }
+        const added = updated.passkeys[updated.passkeys.length - 1]
+        const merged = { ...stored, passkeys: [...stored.passkeys, added] }
+        writeAccount(merged)
+        setAccount(merged)
       },
       removePasskey(id) {
         if (!account) {
