@@ -172,6 +172,24 @@ describe('readPdfText', () => {
       expect(text).toContain('Total: £1,250.00')
     }
   })
+
+  it('skips compressed image streams before reading document text', async () => {
+    const image = deflateSync(Buffer.alloc(21 * 1024 * 1024))
+    const document = new Uint8Array(Buffer.concat([
+      Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Subtype/Image /Filter /FlateDecode /Length ${image.length} >>\nstream\n`),
+      image,
+      Buffer.from('\nendstream\nendobj\n2 0 obj\n<< /Length 30 >>\nstream\nBT (Total: 1250) Tj ET\nendstream\nendobj\n%%EOF'),
+    ]))
+
+    expect(await readPdfText(document)).toContain('Total: 1250')
+  })
+
+  it('does not mistake similarly named stream subtypes for images', async () => {
+    const document = new Uint8Array(Buffer.from(
+      '%PDF-1.4\n1 0 obj\n<< /Subtype /ImageOther >>\nstream\nBT (Total: 1250) Tj ET\nendstream\nendobj\n%%EOF',
+    ))
+    expect(await readPdfText(document)).toContain('Total: 1250')
+  })
 })
 
 describe('readPdfText with hostile files', () => {

@@ -386,6 +386,9 @@ export async function readPdfText(bytes: Uint8Array): Promise<string> {
     const header = raw.slice(Math.max(0, match.index - 1000), match.index)
     const dictionary = header.slice(header.lastIndexOf(' obj') + 1)
     streamStart.lastIndex = end
+    if (/\/Subtype\s*\/Image(?=[\s\0/<>\[\](){}%]|$)/.test(dictionary)) {
+      continue
+    }
     let content: string
     if (dictionary.includes('/FlateDecode')) {
       if (typeof DecompressionStream === 'undefined') {
