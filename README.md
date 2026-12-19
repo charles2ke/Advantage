@@ -273,12 +273,13 @@ The app is a static site (hash routing, browser local storage) and is published 
 the `.github/workflows/deploy.yml` workflow on every push to `main`. To enable it, set
 **Settings → Pages → Build and deployment → Source** to **GitHub Actions**.
 
-The source must be **GitHub Actions**. With **Deploy from a branch**, GitHub also publishes the
-files on `main` as they are, and that unbuilt copy can replace the app: its `index.html` loads
-`/src/main.tsx`, which only the dev server can serve, so the live site is a blank page. A
-**pages build and deployment** run in the Actions tab is the sign of this. The workflow checks the
-source before it deploys and fails with these instructions if it is set to a branch; once the
-source is changed, re-run the workflow from the Actions tab.
+The source should be **GitHub Actions**. With **Deploy from a branch**, GitHub also publishes the
+files on `main` as they are, in a **pages build and deployment** run on every push. That unbuilt
+copy is a blank page: its `index.html` loads `/src/main.tsx`, which only the dev server can serve.
+The workflow still works with a branch source: it warns about the setting, waits for the
+**pages build and deployment** runs to finish and then deploys the built app, so the app is
+published last. The site is still blank for about a minute after each push until then, so change
+the source to **GitHub Actions** to avoid that.
 
 The workflow builds with `BASE_PATH=/<repository name>/` so the assets resolve under the project
 page URL. Locally `npm run build` defaults to a base of `/`; set `BASE_PATH` for both the build and
