@@ -88,7 +88,9 @@ claim against it. It runs entirely in the browser — no backend, no database an
   asks the browser to keep its storage when the device runs low on space, warns on every page when
   a change could not be saved (for example because storage is full) so a backup can be downloaded
   first, and sets aside saved data it cannot read instead of overwriting it (under the
-  `advantage.state.v1.unreadable` key). Policies and claims are looked up through indexes that are
+  `advantage.state.v1.unreadable` key). If that copy cannot be made, the original is kept in place
+  and saves are blocked. Account creation is blocked while unreadable data remains; **Clear all
+  data** explicitly discards it. Policies and claims are looked up through indexes that are
   rebuilt only when the records change (`src/state/storage.ts`, `src/state/AppProvider.tsx`,
   `src/state/selectors.ts`).
 - **Account, encryption and passkeys** — an optional account at `#/account` encrypts the quotes,
@@ -358,8 +360,9 @@ injected markup cannot run code that reads the stored data.
 Until an account is created the data is stored unencrypted, so anyone who can use this browser
 profile can see it. Creating an account at `#/account` encrypts it (see
 [Features](#features)); the unencrypted copy is then removed. The decrypted data and its key are
-kept in memory only, so the data is locked again when the page is reloaded or **Lock now** is
-pressed. Know the limits:
+kept in memory only, so the data is locked again when the page is reloaded or **Lock now** succeeds.
+Locking waits for pending saves; if saving fails, download a backup or explicitly discard the
+unsaved changes before locking. Know the limits:
 
 - The account lives in this browser only. There is no server, so a forgotten password cannot be
   reset; without it or a passkey the data cannot be recovered. The password cannot be changed yet.
