@@ -10,6 +10,8 @@ export default defineConfig({
   use: {
     baseURL: 'http://127.0.0.1:4173',
     trace: 'on-first-retry',
+    // Entrance animations are switched off so screenshots never catch a page part way in.
+    contextOptions: { reducedMotion: 'reduce' },
   },
   projects: [
     {

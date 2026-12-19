@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ConfirmPanel } from '../components/ConfirmPanel'
 import { PremiumSummary } from '../components/PremiumSummary'
+import { ProductIcon } from '../components/ProductIcon'
 import { StatusBadge } from '../components/StatusBadge'
 import { getProduct } from '../domain/catalog'
 import { claimsInCurrentTerm } from '../domain/claims'
@@ -234,7 +235,8 @@ function PolicyCard({
   return (
     <article className="card record">
       <div className="record__head">
-        <div>
+        <ProductIcon productId={product.id} size={36} />
+        <div className="record__title">
           <h3>{product.name}</h3>
           <span className="record__reference">{policy.policyNumber}</span>
         </div>
@@ -490,7 +492,8 @@ function QuoteCard({
   return (
     <article className="card record">
       <div className="record__head">
-        <div>
+        <ProductIcon productId={product.id} size={36} />
+        <div className="record__title">
           <h3>{product.name}</h3>
           <span className="record__reference">
             {quote.reference} · {status === 'expired' ? 'expired' : 'expires'}{' '}

@@ -1,3 +1,4 @@
+import { ProductIcon } from '../components/ProductIcon'
 import { QuoteWizard } from '../components/QuoteWizard'
 import { findProduct } from '../domain/catalog'
 import { formatWholeCurrency } from '../domain/format'
@@ -48,7 +49,10 @@ export function QuotePage({ productId }: { productId?: string }) {
   return (
     <div className="page">
       <header className="page__header">
-        <h1>{product.name} quote</h1>
+        <div className="page__title">
+          <ProductIcon productId={product.id} size={40} />
+          <h1>{product.name} quote</h1>
+        </div>
         <p>{product.description}</p>
         <button
           type="button"
@@ -76,6 +80,7 @@ function ProductChooser({ products }: { products: Product[] }) {
     <div className="grid grid--products">
       {products.map((product) => (
         <article className="card product-card" key={product.id}>
+          <ProductIcon productId={product.id} />
           <h3>{product.name}</h3>
           <p className="field__help">{product.description}</p>
           <p className="product-card__price">

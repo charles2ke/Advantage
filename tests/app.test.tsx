@@ -8,6 +8,7 @@ import { appReducer, type AppAction } from '../src/state/appReducer'
 import { AppProvider } from '../src/state/AppProvider'
 import { createBackup } from '../src/state/backup'
 import { emptyState, saveState, STORAGE_KEY, type AppState } from '../src/state/storage'
+import { resolveTheme, storedTheme, THEME_STORAGE_KEY } from '../src/theme'
 
 const today = new Date().toISOString().slice(0, 10)
 const DAY = 24 * 60 * 60 * 1000
@@ -99,6 +100,113 @@ describe('Advantage platform', () => {
     expect(screen.getByRole('heading', { name: /insurance that works/i })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Motor insurance' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Travel insurance' })).toBeInTheDocument()
+  })
+
+  it('switches to dark mode and remembers the choice', async () => {
+    const user = userEvent.setup()
+    const { unmount } = renderApp()
+
+    const toggle = screen.getByRole('button', { name: 'Dark mode' })
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    expect(document.documentElement.dataset.theme).toBe('light')
+
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    expect(document.documentElement.dataset.theme).toBe('dark')
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark')
+
+    unmount()
+    renderApp()
+    expect(screen.getByRole('button', { name: 'Dark mode' })).toHaveAttribute('aria-pressed', 'true')
+    expect(document.documentElement.dataset.theme).toBe('dark')
+  })
+
+  it.each([
+    [false, 'light'],
+    [true, 'dark'],
+  ] as const)('uses the system theme when storage reads fail (dark: %s)', (matches, expected) => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({
+      matches,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })))
+    const originalGetItem = Storage.prototype.getItem
+    const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
+      if (key === THEME_STORAGE_KEY) {
+        throw new Error('Storage unavailable')
+      }
+      return originalGetItem.call(this, key)
+    })
+
+    try {
+      expect(storedTheme()).toBeUndefined()
+      expect(resolveTheme()).toBe(expected)
+      renderApp()
+      expect(document.documentElement.dataset.theme).toBe(expected)
+    } finally {
+      getItem.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps a theme choice when storage writes fail', async () => {
+    let onChange: (() => void) | undefined
+    const query = {
+      matches: false,
+      addEventListener: (_type: string, listener: () => void) => {
+        onChange = listener
+      },
+      removeEventListener: vi.fn(),
+    } as unknown as MediaQueryList
+    vi.stubGlobal('matchMedia', vi.fn(() => query))
+    const originalSetItem = Storage.prototype.setItem
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === THEME_STORAGE_KEY) {
+        throw new Error('Storage unavailable')
+      }
+      originalSetItem.call(this, key, value)
+    })
+
+    try {
+      const user = userEvent.setup()
+      renderApp()
+      const toggle = screen.getByRole('button', { name: 'Dark mode' })
+
+      await user.click(toggle)
+      await user.click(toggle)
+      query.matches = true
+      expect(onChange).toBeDefined()
+      act(() => onChange?.())
+
+      expect(toggle).toHaveAttribute('aria-pressed', 'false')
+      expect(document.documentElement.dataset.theme).toBe('light')
+    } finally {
+      setItem.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('starts each page at the top so the sticky header does not cover its title', async () => {
+    const user = userEvent.setup()
+    renderApp()
+    vi.mocked(window.scrollTo).mockClear()
+
+    await user.click(screen.getByRole('link', { name: 'Claims' }))
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Claims' })).toBeInTheDocument()
+    expect(window.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: 'instant' })
+  })
+
+  it('illustrates each type of insurance with its own decorative graphic', () => {
+    renderApp()
+
+    for (const productId of ['auto', 'home', 'life', 'travel']) {
+      const icon = screen.getByTestId(`product-icon-${productId}`)
+      const svg = icon.querySelector('svg')
+      expect(svg).not.toBeNull()
+      expect(svg).toHaveAttribute('aria-hidden', 'true')
+      expect(svg!.children.length).toBeGreaterThan(0)
+    }
   })
 
   it('blocks the quote journey until the applicant details are valid', async () => {

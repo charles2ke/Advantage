@@ -37,7 +37,9 @@ claim against it. It runs entirely in the browser — no backend, no database an
 ## Features
 
 - **Product catalogue** — motor, home, life and travel cover, each with its own rating factors,
-  optional extras and excess options (`src/domain/catalog.ts`).
+  optional extras and excess options (`src/domain/catalog.ts`). Each type of insurance has its own
+  colour-coded illustration — a car, a house, a heart and a plane — shown on the product cards,
+  the quote page and the policy and saved quote records (`src/components/ProductIcon.tsx`).
 - **Quoting** — a three step wizard collects the applicant details, the cover options and the
   answers to the risk questions, and prices the risk live as you type. Returning customers find
   their details filled in from their last quote, with a button to clear them
@@ -74,6 +76,12 @@ claim against it. It runs entirely in the browser — no backend, no database an
 - **Accessible by default** — a skip link, focus management on validation errors, per page
   document titles and a quote wizard you can step back through (`src/App.tsx`,
   `src/components/ErrorSummary.tsx`).
+- **Dark mode** — a light and a dark theme that follow the device setting until a theme is
+  chosen with the button in the header; the choice is remembered (`src/theme.ts`).
+- **Mobile friendly** — on narrow screens the header, navigation, forms and cards rearrange to fit
+  without scrolling sideways, and each page opens at the top, clear of the sticky header.
+- **Smooth animations** — pages fade in and cards rise into place, with gentle hover and press
+  effects. Animations are switched off for people who ask their device to reduce motion.
 - **Persistence** — quotes, policies and claims are stored in the browser's local storage, so the
   platform runs as a static site with no backend. Data saved by earlier versions is checked and
   upgraded when it is loaded, and changes made in one tab appear in the other open tabs
@@ -142,7 +150,7 @@ CI runs `npm run lint`, `npm test` and `npm run build` on every push to `main` b
 src/domain       pure business logic: catalogue, rating, policies, claims, settings, dates, formatting
 src/integrations clients for the external services the platform calls
 src/state        reducer, selectors, React context provider, local storage persistence and backups
-src/components   reusable UI: quote wizard, premium summary, product card, status badge, confirm panel
+src/components   reusable UI: quote wizard, premium summary, product card and icon, status badge, confirm panel
 src/pages        home, quote, policies, policy schedule, claims and admin pages
 src/router.ts    minimal hash router so the app deploys as static files
 tests            Vitest unit and component tests
@@ -301,6 +309,10 @@ Any other static host works too: build the app and serve the contents of `dist/`
 | Claim filled in from its documents |
 | --- |
 | ![Claim filled in from its documents](docs/screenshots/16-claim-attachments.png) |
+
+| Dark mode | On a phone |
+| --- | --- |
+| ![Dark mode](docs/screenshots/17-dark-mode.png) | ![On a phone](docs/screenshots/18-mobile.png) |
 
 ## Contributing
 

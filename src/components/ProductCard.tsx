@@ -3,6 +3,7 @@ import { ratePremium } from '../domain/rating'
 import type { PlatformSettings } from '../domain/settings'
 import type { Product } from '../domain/types'
 import { navigate } from '../router'
+import { ProductIcon } from './ProductIcon'
 import { useApp } from '../state/AppContext'
 
 /** Illustrative price for a standard risk, used on the marketing cards. */
@@ -25,6 +26,7 @@ export function ProductCard({ product }: { product: Product }) {
 
   return (
     <article className="card product-card">
+      <ProductIcon productId={product.id} />
       <h3>{product.name}</h3>
       <p className="field__help">{product.tagline}</p>
       <ul>
