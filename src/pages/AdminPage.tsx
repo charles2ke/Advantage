@@ -468,7 +468,7 @@ export function AdminPage() {
             <p className="field__help">
               Everything is stored in this browser only. Download a backup to keep a copy of the
               quotes, policies, claims and settings, or restore one to move the platform to another
-              browser.
+              browser. Backup files are not encrypted, so keep them somewhere safe.
             </p>
             <div className="button-row">
               <button type="button" className="button" onClick={downloadBackup}>

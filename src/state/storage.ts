@@ -366,7 +366,7 @@ function keepUnreadable(storage: Storage, raw: string): void {
 }
 
 /** Reads persisted state, falling back to an empty state when it is missing or corrupt. */
-export function loadState(storage: Storage | undefined = safeStorage()): AppState {
+export function loadState(storage: Storage | undefined = browserStorage()): AppState {
   if (!storage) {
     return emptyState
   }
@@ -396,7 +396,7 @@ export function loadState(storage: Storage | undefined = safeStorage()): AppStat
  * Saves the state, returning false when it could not be kept (storage is full
  * or unavailable), so the customer can be warned before changes are lost.
  */
-export function saveState(state: AppState, storage: Storage | undefined = safeStorage()): boolean {
+export function saveState(state: AppState, storage: Storage | undefined = browserStorage()): boolean {
   if (!storage) {
     return false
   }
@@ -433,7 +433,7 @@ export async function requestPersistentStorage(
   }
 }
 
-function safeStorage(): Storage | undefined {
+export function browserStorage(): Storage | undefined {
   try {
     return typeof localStorage === 'undefined' ? undefined : localStorage
   } catch {

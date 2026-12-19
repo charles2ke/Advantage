@@ -497,6 +497,7 @@ main:focus {
 
 input[type='text'],
 input[type='email'],
+input[type='password'],
 input[type='url'],
 input[type='search'],
 input[type='date'],
@@ -1230,4 +1231,27 @@ legend {
   .product-card:hover .product-icon svg {
     transform: scale(1.1) rotate(-4deg);
   }
+}
+
+.account {
+  max-width: 40rem;
+}
+
+.passkey-list {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 1rem;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.passkey-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
 }
