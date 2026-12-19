@@ -30,6 +30,8 @@ jobs:
         run: npm run build
         env:
           BASE_PATH: /${{ github.event.repository.name }}/
+      - name: Build the backend API
+        run: npm run build:server
       - uses: actions/configure-pages@v5
       - name: Check that the Pages source is GitHub Actions
         env:

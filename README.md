@@ -11,6 +11,8 @@
 Advantage is a generic insurance platform that covers the full customer journey in one
 application: browse the product catalogue, get an instant quote, buy the policy, manage it and
 claim against it. It runs entirely in the browser — no backend, no database and no API keys.
+An optional [backend API](#backend-api) applies the same rules on a server for anyone who wants to
+keep the data in one place.
 
 **Live site:** <https://charles2ke.github.io/Advantage/>
 
@@ -26,6 +28,7 @@ claim against it. It runs entirely in the browser — no backend, no database an
 - [Architecture](#architecture)
 - [Accessibility and UX](#accessibility-and-ux)
 - [Integrations](#integrations)
+- [Backend API](#backend-api)
 - [How the premium is calculated](#how-the-premium-is-calculated)
 - [Renewals, cancellations and claims](#renewals-cancellations-and-claims)
 - [Deployment](#deployment)
@@ -138,13 +141,16 @@ a backup from the admin portal first if you want to keep it.
 | `npm test` | Run the unit and component tests with Vitest |
 | `npm run test:watch` | Run Vitest in watch mode |
 | `npm run test:e2e` | Run the Playwright end to end tests (builds and previews the app) |
+| `npm run build:server` | Bundle the backend API into `dist-server/` |
+| `npm run start:server` | Start the bundled backend API (see [Backend API](#backend-api)) |
 
 ## Testing
 
 - **Unit and component tests** (`tests/`) run on Vitest with Testing Library and jsdom. They cover
   the rating engine, policy and claim lifecycles, settings, the state reducer, persistence and
   backups, the integration clients, the accessibility behaviour (skip link, focus on errors, page
-  titles) and the pages that use them.
+  titles) and the pages that use them. `tests/server.test.ts` starts the backend API on a random
+  port and checks its routes, authentication, validation, limits and file store.
 - **End to end tests** (`e2e/advantage.spec.ts`) run on Playwright against the production build and
   walk the full journey: quote → policy → claim → admin, plus renewal, cancellation, the policy
   schedule, claim attachments, backup and restore, and syncing between tabs. The screenshots in `docs/screenshots` are
@@ -156,7 +162,7 @@ Playwright needs its browser once per machine:
 npx playwright install --with-deps chromium
 ```
 
-CI runs `npm run lint`, `npm test` and `npm run build` on every push to `main` before deploying.
+CI runs `npm run lint`, `npm test`, `npm run build` and `npm run build:server` on every push to `main` before deploying.
 
 ## Project structure
 
@@ -167,6 +173,7 @@ src/state        reducer, selectors, React context provider, local storage persi
 src/components   reusable UI: quote wizard, premium summary, product card and icon, status badge, confirm panel
 src/pages        home, quote, policies, policy schedule, claims, admin, account and unlock pages
 src/router.ts    minimal hash router so the app deploys as static files
+server           optional backend API: routes, request validation and the file store
 tests            Vitest unit and component tests
 e2e              Playwright end to end tests (screenshots are written to docs/screenshots)
 ```
@@ -228,6 +235,72 @@ connection check. The configuration is validated and persisted with the rest of 
 
 Adding another integration means adding its client under `src/integrations` and registering it in
 `src/integrations/catalog.ts`; the settings, persistence and admin portal pick it up from there.
+
+## Backend API
+
+`server/` holds an optional HTTP API for the platform, written with Node's built-in modules only
+(no extra dependencies). It does not replace the browser app, which still keeps its data in local
+storage and does not call the API yet; the API is for running the platform from a server.
+
+- **Same rules as the app.** Every change goes through the reducer in `src/state/appReducer.ts`
+  and the domain rules in `src/domain`, so quotes, policies, claims, renewals, cancellations and
+  settings behave exactly as they do in the browser. The loyalty discount is worked out by the
+  server from the policies in force, never taken from the request.
+- **Robust.** Changes are applied one at a time, so concurrent requests never share a reference,
+  and each change is written to disk (to a new file that is flushed and renamed over the old one)
+  before it is acknowledged; if the write fails the change is not applied and the request gets a
+  503. A data file that cannot be read stops the server from starting instead of being
+  overwritten. `SIGINT` and `SIGTERM` stop new requests and wait for pending saves.
+- **Secure.** Every route that returns customer data or changes anything needs the API token in an
+  `Authorization` header as a Bearer token, compared in constant time. Request bodies must be JSON,
+  are size limited (64 KB, 640 KB for a backup) and are validated field by field; unknown fields in
+  quotes, claims and settings are dropped. Each client is limited to 120 requests a minute, responses carry `no-store`,
+  `nosniff`, a `default-src 'none'` Content Security Policy and HSTS, only the configured browser
+  origins get CORS headers, slow clients are timed out, and errors never include stack traces. The
+  data file is created readable by its owner only.
+- **Fast.** The state is held in memory, so reads never touch the disk, and policies and claims are
+  looked up through the same indexes as the app (`src/state/selectors.ts`).
+
+Run it with:
+
+```bash
+npm run build:server
+ADVANTAGE_API_TOKEN=$(openssl rand -hex 32) npm run start:server
+```
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `ADVANTAGE_API_TOKEN` | — (required) | Secret of at least 32 characters that clients send in the `Authorization` header as a Bearer token |
+| `ADVANTAGE_DATA_FILE` | `data/advantage.json` | Where the data is kept |
+| `ADVANTAGE_ALLOWED_ORIGINS` | none | Comma separated browser origins allowed to call the API |
+| `ADVANTAGE_TRUST_PROXY` | off | Set to `1` behind a reverse proxy, so the rate limit uses `X-Forwarded-For` |
+| `HOST`, `PORT` | `127.0.0.1`, `8787` | Address to listen on |
+
+The API serves plain HTTP; put it behind a reverse proxy that terminates TLS before exposing it.
+
+| Method and path | Token | Description |
+| --- | --- | --- |
+| `GET /api/health` | no | Liveness check |
+| `GET /api/products` | no | Products on sale |
+| `POST /api/quotes/price` | no | Price a quote without saving it (no loyalty discount) |
+| `GET /api/quotes`, `POST /api/quotes` | yes | List quotes with their status, or create a quote |
+| `POST /api/quotes/:id/accept`, `DELETE /api/quotes/:id` | yes | Buy a quote, or discard it |
+| `GET /api/policies?status=&q=` | yes | List and search policies |
+| `GET /api/policies/:policyNumber` | yes | A policy and its claims |
+| `POST /api/policies/:policyNumber/renew`, `.../cancel` | yes | Renew or cancel a policy |
+| `GET /api/claims?status=`, `POST /api/claims` | yes | List claims (`all`, `open`, `settled`, `declined`), or make a claim |
+| `POST /api/claims/:reference/advance` | yes | Move a claim on, with `{ "status", "note" }` |
+| `GET /api/settings`, `PUT /api/settings` | yes | Read or replace the platform settings |
+| `GET /api/backup`, `POST /api/backup` | yes | Download a backup, or restore one (the same format as the admin portal) |
+
+Errors are returned as `{ "errors": [...] }` with the messages the app shows: 400 for a malformed
+request, 401 without a valid token, 404 for an unknown record, 409 when the platform rules refuse a
+change (for example a quote bought twice), 413 for a body that is too large, 415 for a body that is
+not JSON, 422 for invalid details and 429 when the rate limit is reached.
+
+The API keeps one set of data, like the browser app on one device: anyone with the token can see
+and change all of it, and the loyalty discount counts every policy in force. It has no customer
+accounts yet.
 
 ## How the premium is calculated
 
