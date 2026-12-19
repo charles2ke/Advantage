@@ -91,6 +91,13 @@ claim against it. It runs entirely in the browser — no backend, no database an
   `advantage.state.v1.unreadable` key). Policies and claims are looked up through indexes that are
   rebuilt only when the records change (`src/state/storage.ts`, `src/state/AppProvider.tsx`,
   `src/state/selectors.ts`).
+- **Account, encryption and passkeys** — an optional account at `#/account` encrypts the quotes,
+  policies, claims and settings with AES-256-GCM before they are saved. The data key is random and
+  is stored only wrapped: by a key derived from the account password (PBKDF2-SHA-256, 600,000
+  iterations) and by a key from each passkey added to the account (the WebAuthn PRF extension,
+  through HKDF). The page asks for the password or a passkey before showing anything, and the
+  account can be locked or deleted from the account page (`src/state/vault.ts`,
+  `src/pages/AccountPage.tsx`, `src/pages/UnlockPage.tsx`).
 
 ## Quick start
 
@@ -154,9 +161,9 @@ CI runs `npm run lint`, `npm test` and `npm run build` on every push to `main` b
 ```
 src/domain       pure business logic: catalogue, rating, policies, claims, settings, dates, formatting
 src/integrations clients for the external services the platform calls
-src/state        reducer, selectors, React context provider, local storage persistence and backups
+src/state        reducer, selectors, React context provider, local storage persistence, encryption and backups
 src/components   reusable UI: quote wizard, premium summary, product card and icon, status badge, confirm panel
-src/pages        home, quote, policies, policy schedule, claims and admin pages
+src/pages        home, quote, policies, policy schedule, claims, admin, account and unlock pages
 src/router.ts    minimal hash router so the app deploys as static files
 tests            Vitest unit and component tests
 e2e              Playwright end to end tests (screenshots are written to docs/screenshots)
@@ -319,6 +326,14 @@ Any other static host works too: build the app and serve the contents of `dist/`
 | --- | --- |
 | ![Dark mode](docs/screenshots/17-dark-mode.png) | ![On a phone](docs/screenshots/18-mobile.png) |
 
+| Creating an account | Unlocking the encrypted data |
+| --- | --- |
+| ![Creating an account](docs/screenshots/20-account.png) | ![Unlocking the encrypted data](docs/screenshots/21-unlock.png) |
+
+| Account with a passkey | |
+| --- | --- |
+| ![Account with a passkey](docs/screenshots/22-passkeys.png) | |
+
 ## Contributing
 
 Issues and pull requests are welcome. Before opening a pull request:
@@ -338,9 +353,24 @@ Advantage stores everything in your browser and calls only public, keyless APIs,
 credentials to manage. Stored data is validated field by field whenever it is loaded or restored,
 and claim attachments are never stored, only their name, type and size. The built site sets a
 Content Security Policy (`vite.config.ts`) that only lets the site's own scripts and styles run, so
-injected markup cannot run code that reads the stored data. The data is not encrypted: with no
-account or password there is no secret to encrypt it with, so anyone who can use this browser
-profile can see it. Use **Clear all data** in the admin portal on a shared device. To report a
+injected markup cannot run code that reads the stored data.
+
+Until an account is created the data is stored unencrypted, so anyone who can use this browser
+profile can see it. Creating an account at `#/account` encrypts it (see
+[Features](#features)); the unencrypted copy is then removed. The decrypted data and its key are
+kept in memory only, so the data is locked again when the page is reloaded or **Lock now** is
+pressed. Know the limits:
+
+- The account lives in this browser only. There is no server, so a forgotten password cannot be
+  reset; without it or a passkey the data cannot be recovered. The password cannot be changed yet.
+- Passkeys need a browser and passkey provider that support the WebAuthn PRF extension, and work
+  only on a domain name (for example `localhost`), not an IP address.
+- The account name (shown on the unlock page), the theme choice and backup files are not
+  encrypted. Keep downloaded backups somewhere safe.
+- Encryption protects data at rest. While the data is unlocked, code running in the page can read
+  it, which is what the Content Security Policy guards against.
+
+Use **Clear all data** in the admin portal, or delete the account, on a shared device. To report a
 vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## License

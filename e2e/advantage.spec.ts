@@ -481,4 +481,71 @@ test.describe('Advantage insurance platform', () => {
     await expect(page.getByText('Claim CLM-000001 submitted.')).toBeVisible()
     await expect(page.getByRole('article')).toContainText('rear-bumper.png')
   })
+
+  test('an account encrypts the data until it is unlocked', async ({ page }) => {
+    await buyMotorPolicy(page)
+    await page.getByRole('link', { name: 'Account' }).click()
+    await expect(page.getByLabel('Your name')).toHaveValue('Alex Turner')
+    await page.getByLabel('Password', { exact: true }).fill('correct horse battery')
+    await page.getByLabel('Confirm password').fill('correct horse battery')
+    await page.screenshot({ path: 'docs/screenshots/20-account.png', fullPage: true })
+    await page.getByRole('button', { name: 'Create account and encrypt my data' }).click()
+    await expect(page.getByText('Account created.')).toBeVisible()
+
+    // Only the account name, used to greet the user on the unlock page, is kept unencrypted.
+    const stored = await page.evaluate(() =>
+      JSON.stringify({ ...localStorage, 'advantage.account.v1': undefined }),
+    )
+    expect(stored).toContain('advantage.vault.v1')
+    expect(stored).not.toContain('Alex Turner')
+    expect(stored).not.toContain('ADV-AUTO-000001')
+    expect(stored).not.toContain('alex@example.com')
+    expect(stored).not.toContain('correct horse battery')
+
+    await page.reload()
+    await expect(page.getByRole('heading', { name: 'Unlock your data' })).toBeVisible()
+    await expect(page.getByRole('navigation', { name: 'Main' })).toBeHidden()
+    await page.getByLabel('Password').fill('not the password')
+    await page.getByRole('button', { name: 'Unlock' }).click()
+    await expect(page.getByRole('alert')).toContainText('That password is not right')
+    await page.screenshot({ path: 'docs/screenshots/21-unlock.png', fullPage: true })
+
+    await page.getByLabel('Password').fill('correct horse battery')
+    await page.getByRole('button', { name: 'Unlock' }).click()
+    await page.getByRole('link', { name: /Policies/ }).click()
+    await expect(page.getByText('ADV-AUTO-000001')).toBeVisible()
+  })
+
+  test('a passkey unlocks the encrypted data', async ({ page, browserName }) => {
+    test.skip(browserName !== 'chromium', 'The virtual authenticator needs Chromium.')
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('WebAuthn.enable')
+    await cdp.send('WebAuthn.addVirtualAuthenticator', {
+      options: {
+        protocol: 'ctap2',
+        transport: 'internal',
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        hasPrf: true,
+      },
+    })
+
+    // A passkey is tied to a domain name, which an IP address such as 127.0.0.1 is not.
+    await page.goto('http://localhost:4173/#/account')
+    await page.getByLabel('Your name').fill('Alex Turner')
+    await page.getByLabel('Password', { exact: true }).fill('correct horse battery')
+    await page.getByLabel('Confirm password').fill('correct horse battery')
+    await page.getByRole('button', { name: 'Create account and encrypt my data' }).click()
+    await page.getByRole('button', { name: 'Add a passkey' }).click()
+    await expect(page.getByText('Passkey added.')).toBeVisible()
+    await expect(page.getByText('Passkey 1', { exact: true })).toBeVisible()
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await captureFullPage(page, '22-passkeys')
+
+    await page.getByRole('button', { name: 'Lock now' }).click()
+    await page.getByRole('button', { name: 'Unlock with a passkey' }).click()
+    await expect(page.getByRole('heading', { name: 'Your account' })).toBeVisible()
+    await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible()
+  })
 })

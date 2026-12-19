@@ -1237,6 +1237,19 @@ legend {
   max-width: 40rem;
 }
 
+.account > .card + .card {
+  margin-top: 1.5rem;
+}
+
+.account > .section {
+  margin-bottom: 0;
+}
+
+/* With the navigation hidden while data is locked, the theme toggle keeps its place on the right. */
+.brand + .theme-toggle {
+  margin-left: auto;
+}
+
 .passkey-list {
   list-style: none;
   padding: 0;
