@@ -7,7 +7,13 @@ import type { Applicant, QuoteInput } from '../src/domain/types'
 import { appReducer, type AppAction } from '../src/state/appReducer'
 import { AppProvider } from '../src/state/AppProvider'
 import { createBackup } from '../src/state/backup'
-import { emptyState, saveState, STORAGE_KEY, type AppState } from '../src/state/storage'
+import {
+  emptyState,
+  saveState,
+  STORAGE_KEY,
+  UNREADABLE_STORAGE_KEY,
+  type AppState,
+} from '../src/state/storage'
 import { resolveTheme, storedTheme, THEME_STORAGE_KEY } from '../src/theme'
 
 const today = new Date().toISOString().slice(0, 10)
@@ -642,6 +648,118 @@ describe('Handling claims', () => {
 })
 
 describe('Keeping data safe', () => {
+  it('keeps an unquarantined original until clear data is confirmed', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem(STORAGE_KEY, '{"private":')
+    window.location.hash = '/admin'
+    const originalSetItem = Storage.prototype.setItem
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === UNREADABLE_STORAGE_KEY) throw new DOMException('Full', 'QuotaExceededError')
+      originalSetItem.call(this, key, value)
+    })
+    try {
+      renderApp()
+      expect(localStorage.getItem(STORAGE_KEY)).toBe('{"private":')
+      expect(screen.getByText(/latest changes could not be saved/i)).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Clear all data' }))
+      await user.click(screen.getByRole('button', { name: 'Keep data' }))
+      expect(localStorage.getItem(STORAGE_KEY)).toBe('{"private":')
+      await user.click(screen.getByRole('button', { name: 'Clear all data' }))
+      await user.click(screen.getByRole('button', { name: 'Yes, clear all data' }))
+      expect(localStorage.getItem(STORAGE_KEY)).not.toContain('{"private":')
+    } finally {
+      setItem.mockRestore()
+    }
+  })
+
+  it('removes the unreadable recovery copy only after confirming clear data', async () => {
+    const user = userEvent.setup()
+    const settings = { ...emptyState.settings, brandName: 'Northwind Cover' }
+    seed([
+      { type: 'settings/updated', settings },
+      ...buyPolicy('p1', daysAgo(10)),
+    ], '/admin')
+    localStorage.setItem(UNREADABLE_STORAGE_KEY, '{"private":')
+    localStorage.setItem('unrelated', 'keep')
+    renderApp()
+
+    await user.click(screen.getByRole('button', { name: 'Clear all data' }))
+    await user.click(screen.getByRole('button', { name: 'Keep data' }))
+    expect(localStorage.getItem(UNREADABLE_STORAGE_KEY)).toBe('{"private":')
+
+    await user.click(screen.getByRole('button', { name: 'Clear all data' }))
+    await user.click(screen.getByRole('button', { name: 'Yes, clear all data' }))
+
+    expect(localStorage.getItem(UNREADABLE_STORAGE_KEY)).toBeNull()
+    expect(localStorage.getItem('unrelated')).toBe('keep')
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toMatchObject({
+      settings: { brandName: 'Northwind Cover' },
+      quotes: [],
+      policies: [],
+      claims: [],
+    })
+  })
+
+  it('warns when the unreadable recovery copy cannot be removed', async () => {
+    const user = userEvent.setup()
+    window.location.hash = '/admin'
+    localStorage.setItem(UNREADABLE_STORAGE_KEY, '{"private":')
+    renderApp()
+    const removeItem = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new Error('Storage unavailable')
+    })
+    try {
+      await user.click(screen.getByRole('button', { name: 'Clear all data' }))
+      await user.click(screen.getByRole('button', { name: 'Yes, clear all data' }))
+
+      expect(screen.getByRole('alert')).toHaveTextContent(/recovery copy could not be removed/i)
+      expect(localStorage.getItem(UNREADABLE_STORAGE_KEY)).toBe('{"private":')
+    } finally {
+      removeItem.mockRestore()
+    }
+  })
+
+  it('warns when changes cannot be saved and stops once they can', async () => {
+    const user = userEvent.setup()
+    seed([...buyPolicy('p1', daysAgo(30)), ...buyPolicy('p2', daysAgo(30))], '/policies')
+    const originalSetItem = Storage.prototype.setItem
+    let full = true
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (full && key === STORAGE_KEY) {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError')
+      }
+      originalSetItem.call(this, key, value)
+    })
+    async function cancelPolicy(index: number) {
+      await user.click(screen.getAllByRole('button', { name: 'Cancel policy' })[index])
+      const confirm = screen.getByRole('group', { name: /confirm cancellation/i })
+      await user.click(within(confirm).getByRole('button', { name: /yes, cancel/i }))
+    }
+
+    try {
+      renderApp()
+      expect(screen.queryByText(/could not be saved/i)).not.toBeInTheDocument()
+
+      await cancelPolicy(0)
+
+      const warning = screen.getByText(/your latest changes could not be saved/i).closest('[role="alert"]')
+      expect(warning).toHaveTextContent(/download a backup/i)
+      expect(within(warning as HTMLElement).getByRole('link', { name: /download a backup/i }))
+        .toHaveAttribute('href', '#/admin')
+
+      full = false
+      await cancelPolicy(0)
+
+      expect(screen.queryByText(/could not be saved/i)).not.toBeInTheDocument()
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}').policies).toMatchObject([
+        { status: 'cancelled' },
+        { status: 'cancelled' },
+      ])
+    } finally {
+      setItem.mockRestore()
+    }
+  })
+
   it('shows changes made in another tab', () => {
     window.location.hash = '/policies'
     renderApp()

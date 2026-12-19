@@ -1,6 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
 import { appReducer, type AppAction } from '../src/state/appReducer'
-import { emptyState, loadState, saveState, STORAGE_KEY, type AppState } from '../src/state/storage'
+import {
+  emptyState,
+  loadState,
+  requestPersistentStorage,
+  saveState,
+  STORAGE_KEY,
+  UNREADABLE_STORAGE_KEY,
+  type AppState,
+} from '../src/state/storage'
 import type { QuoteInput } from '../src/domain/types'
 
 const now = '2026-01-01T00:00:00.000Z'
@@ -270,6 +278,60 @@ describe('persistence', () => {
     expect(loadState(localStorage)).toEqual(emptyState)
   })
 
+  it('keeps unreadable data aside so saving again does not destroy it', () => {
+    localStorage.setItem(STORAGE_KEY, '{"quotes": [')
+    expect(loadState(localStorage)).toEqual(emptyState)
+    saveState(run(issued), localStorage)
+
+    expect(localStorage.getItem(UNREADABLE_STORAGE_KEY)).toBe('{"quotes": [')
+
+    // The first unreadable copy is kept rather than replaced by a later one.
+    localStorage.setItem(STORAGE_KEY, 'null')
+    expect(loadState(localStorage)).toEqual(emptyState)
+    expect(localStorage.getItem(UNREADABLE_STORAGE_KEY)).toBe('{"quotes": [')
+  })
+
+  it('does not overwrite unreadable data when its recovery copy cannot be kept', () => {
+    localStorage.setItem(STORAGE_KEY, '{"quotes": [')
+    const originalSetItem = Storage.prototype.setItem
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation((key, value) => {
+      if (key === UNREADABLE_STORAGE_KEY) throw new DOMException('Full', 'QuotaExceededError')
+      return originalSetItem.call(localStorage, key, value)
+    })
+    try {
+      expect(loadState(localStorage)).toEqual(emptyState)
+      expect(saveState(run(issued), localStorage)).toBe(false)
+      expect(localStorage.getItem(STORAGE_KEY)).toBe('{"quotes": [')
+    } finally {
+      setItem.mockRestore()
+    }
+    expect(saveState(run(issued), localStorage)).toBe(true)
+    expect(localStorage.getItem(UNREADABLE_STORAGE_KEY)).toBe('{"quotes": [')
+  })
+
+  it('does not replace a different unreadable original when a recovery copy already exists', () => {
+    localStorage.setItem(UNREADABLE_STORAGE_KEY, 'first damaged record')
+    localStorage.setItem(STORAGE_KEY, 'second damaged record')
+    expect(loadState(localStorage)).toEqual(emptyState)
+    expect(saveState(run(issued), localStorage)).toBe(false)
+    expect(localStorage.getItem(STORAGE_KEY)).toBe('second damaged record')
+    expect(localStorage.getItem(UNREADABLE_STORAGE_KEY)).toBe('first damaged record')
+  })
+
+  it('reports whether the state was saved', () => {
+    const state = run(issued)
+    const full = {
+      getItem: () => null,
+      setItem: () => {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError')
+      },
+    } as unknown as Storage
+
+    expect(saveState(state, localStorage)).toBe(true)
+    expect(saveState(state, localStorage)).toBe(true)
+    expect(saveState(state, full)).toBe(false)
+  })
+
   it('drops invalid persisted items and repairs the sequences', () => {
     const state = run([{ type: 'quote/created', id: 'q1', input: quoteInput, now }])
     localStorage.setItem(
@@ -344,5 +406,37 @@ describe('persistence', () => {
 
   it('falls back to an empty state when storage is unavailable', () => {
     expect(loadState(undefined)).toEqual(emptyState)
+  })
+})
+
+describe('persistent storage', () => {
+  it('asks the browser to keep the data when it is not already kept', async () => {
+    const persist = vi.fn(async () => true)
+    const manager = { persisted: async () => false, persist } as unknown as StorageManager
+
+    await expect(requestPersistentStorage(manager)).resolves.toBe(true)
+    expect(persist).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not ask again once the data is kept', async () => {
+    const persist = vi.fn(async () => true)
+    const manager = { persisted: async () => true, persist } as unknown as StorageManager
+
+    await expect(requestPersistentStorage(manager)).resolves.toBe(true)
+    expect(persist).not.toHaveBeenCalled()
+  })
+
+  it('carries on when the browser cannot or will not keep the data', async () => {
+    const refused = { persisted: async () => false, persist: async () => false } as unknown as StorageManager
+    const broken = {
+      persisted: async () => {
+        throw new Error('Not allowed')
+      },
+      persist: async () => true,
+    } as unknown as StorageManager
+
+    await expect(requestPersistentStorage(undefined)).resolves.toBe(false)
+    await expect(requestPersistentStorage(refused)).resolves.toBe(false)
+    await expect(requestPersistentStorage(broken)).resolves.toBe(false)
   })
 })

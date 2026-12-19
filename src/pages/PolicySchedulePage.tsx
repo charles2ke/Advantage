@@ -6,11 +6,12 @@ import { formatCurrency, formatDate, formatWholeCurrency } from '../domain/forma
 import { policyStatusOn } from '../domain/policies'
 import { navigate } from '../router'
 import { useApp } from '../state/AppContext'
+import { claimsForPolicy, policyByNumber } from '../state/selectors'
 
 /** A printable summary of one policy: who and what is covered, the price and its claims. */
 export function PolicySchedulePage({ policyNumber }: { policyNumber: string }) {
   const { state } = useApp()
-  const policy = state.policies.find((candidate) => candidate.policyNumber === policyNumber)
+  const policy = policyByNumber(state, policyNumber)
   const backToPolicies = (
     <button type="button" className="button button--ghost" onClick={() => navigate('/policies')}>
       ← Back to your policies
@@ -34,7 +35,7 @@ export function PolicySchedulePage({ policyNumber }: { policyNumber: string }) {
   const coverages = product.coverages.filter((coverage) =>
     policy.coverageIds.includes(coverage.id),
   )
-  const claims = state.claims.filter((claim) => claim.policyNumber === policy.policyNumber)
+  const claims = claimsForPolicy(state, policy.policyNumber)
 
   return (
     <div className="page">

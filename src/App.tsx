@@ -1,11 +1,14 @@
 import { useEffect } from 'react'
 import { useRoute } from './router'
+import { AccountPage } from './pages/AccountPage'
 import { AdminPage } from './pages/AdminPage'
 import { ClaimsPage } from './pages/ClaimsPage'
 import { HomePage } from './pages/HomePage'
 import { PoliciesPage } from './pages/PoliciesPage'
 import { PolicySchedulePage } from './pages/PolicySchedulePage'
 import { QuotePage } from './pages/QuotePage'
+import { UnlockPage } from './pages/UnlockPage'
+import { useAccount } from './state/AccountContext'
 import { useApp } from './state/AppContext'
 import { useTheme } from './theme'
 
@@ -15,6 +18,7 @@ const navItems = [
   { path: '/policies', label: 'Policies' },
   { path: '/claims', label: 'Claims' },
   { path: '/admin', label: 'Admin' },
+  { path: '/account', label: 'Account' },
 ]
 
 const pageTitles: Record<string, string> = {
@@ -23,6 +27,7 @@ const pageTitles: Record<string, string> = {
   policies: 'Your policies',
   claims: 'Claims',
   admin: 'Admin portal',
+  account: 'Your account',
 }
 
 function isCurrent(navPath: string, segments: string[]): boolean {
@@ -32,12 +37,15 @@ function isCurrent(navPath: string, segments: string[]): boolean {
 
 export function App() {
   const { path, segments } = useRoute()
-  const { state } = useApp()
+  const { state, saveFailed } = useApp()
+  const { status } = useAccount()
+  const locked = status === 'locked'
   const { theme, toggleTheme } = useTheme()
   const section = segments[0] ?? ''
 
-  const pageTitle =
-    section === 'policies' && segments[1]
+  const pageTitle = locked
+    ? 'Unlock your data'
+    : section === 'policies' && segments[1]
       ? `Policy schedule ${segments[1]}`
       : (pageTitles[section] ?? 'Page not found')
 
@@ -56,7 +64,10 @@ export function App() {
   }, [path])
 
   let page
-  switch (section) {
+  switch (locked ? 'locked' : section) {
+    case 'locked':
+      page = <UnlockPage />
+      break
     case '':
       page = <HomePage />
       break
@@ -71,6 +82,9 @@ export function App() {
       break
     case 'admin':
       page = <AdminPage />
+      break
+    case 'account':
+      page = <AccountPage />
       break
     default:
       page = (
@@ -103,21 +117,23 @@ export function App() {
               <span className="brand__tag"> — your one stop insurance platform</span>
             </span>
           </a>
-          <nav className="nav" aria-label="Main">
-            {navItems.map((item) => (
-              <a
-                key={item.path}
-                className="nav__link"
-                href={`#${item.path}`}
-                aria-current={isCurrent(item.path, segments) ? 'page' : undefined}
-              >
-                {item.label}
-                {item.path === '/policies' && state.policies.length > 0
-                  ? ` (${state.policies.length})`
-                  : ''}
-              </a>
-            ))}
-          </nav>
+          {!locked && (
+            <nav className="nav" aria-label="Main">
+              {navItems.map((item) => (
+                <a
+                  key={item.path}
+                  className="nav__link"
+                  href={`#${item.path}`}
+                  aria-current={isCurrent(item.path, segments) ? 'page' : undefined}
+                >
+                  {item.label}
+                  {item.path === '/policies' && state.policies.length > 0
+                    ? ` (${state.policies.length})`
+                    : ''}
+                </a>
+              ))}
+            </nav>
+          )}
           <button
             type="button"
             className="theme-toggle"
@@ -152,6 +168,15 @@ export function App() {
       </header>
 
       <main id="main-content" tabIndex={-1}>
+        {saveFailed && (
+          <div className="alert alert--error save-warning" role="alert">
+            <strong>Your latest changes could not be saved in this browser.</strong>
+            <p>
+              Storage may be full or switched off, so they will be lost when this page is closed.{' '}
+              <a href="#/admin">Download a backup</a> to keep a copy.
+            </p>
+          </div>
+        )}
         {page}
       </main>
 

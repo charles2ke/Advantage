@@ -349,35 +349,112 @@ export function coerceState(value: unknown): AppState {
   }
 }
 
-/** Reads persisted state, falling back to an empty state when it is missing or corrupt. */
-export function loadState(storage: Storage | undefined = safeStorage()): AppState {
-  if (!storage) {
-    return emptyState
-  }
+/**
+ * Where saved data that could not be read is kept, so the next save does not
+ * overwrite the only copy and it can still be recovered by hand.
+ */
+export const UNREADABLE_STORAGE_KEY = `${STORAGE_KEY}.unreadable`
+
+function isUnreadable(raw: string): boolean {
   try {
-    const raw = storage.getItem(STORAGE_KEY)
-    return raw ? coerceState(JSON.parse(raw)) : emptyState
+    return !isRecord(JSON.parse(raw))
   } catch {
-    return emptyState
+    return true
   }
 }
 
-export function saveState(state: AppState, storage: Storage | undefined = safeStorage()): void {
+function keepUnreadable(storage: Storage, raw: string): boolean {
+  try {
+    if (storage.getItem(UNREADABLE_STORAGE_KEY) === null) {
+      storage.setItem(UNREADABLE_STORAGE_KEY, raw)
+    }
+    return storage.getItem(UNREADABLE_STORAGE_KEY) === raw
+  } catch {
+    return false
+  }
+}
+
+export function discardUnreadable(storage: Storage): void {
+  const raw = storage.getItem(STORAGE_KEY)
+  if (raw !== null && isUnreadable(raw)) {
+    storage.removeItem(STORAGE_KEY)
+  }
+  storage.removeItem(UNREADABLE_STORAGE_KEY)
+}
+
+/** Reads persisted state, falling back to an empty state when it is missing or corrupt. */
+export function loadState(storage: Storage | undefined = browserStorage()): AppState {
   if (!storage) {
-    return
+    return emptyState
+  }
+  let raw: string | null
+  try {
+    raw = storage.getItem(STORAGE_KEY)
+  } catch {
+    return emptyState
+  }
+  if (raw === null) {
+    return emptyState
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    parsed = undefined
+  }
+  if (!isRecord(parsed)) {
+    keepUnreadable(storage, raw)
+    return emptyState
+  }
+  return coerceState(parsed)
+}
+
+/**
+ * Saves the state, returning false when it could not be kept (storage is full
+ * or unavailable), so the customer can be warned before changes are lost.
+ */
+export function saveState(state: AppState, storage: Storage | undefined = browserStorage()): boolean {
+  if (!storage) {
+    return false
   }
   try {
     const serialised = JSON.stringify(state)
+    const raw = storage.getItem(STORAGE_KEY)
+    if (raw !== null && isUnreadable(raw) && !keepUnreadable(storage, raw)) {
+      return false
+    }
     // Writing unchanged data would still notify every other open tab.
-    if (storage.getItem(STORAGE_KEY) !== serialised) {
+    if (raw !== serialised) {
       storage.setItem(STORAGE_KEY, serialised)
     }
+    return true
   } catch {
     // Storage can be unavailable (private mode, quota); the app still works in memory.
+    return false
   }
 }
 
-function safeStorage(): Storage | undefined {
+/**
+ * Asks the browser to keep this site's storage when the device runs low on
+ * space instead of clearing it. Browsers may decline; the data is still saved.
+ */
+export async function requestPersistentStorage(
+  manager: StorageManager | undefined = typeof navigator === 'undefined' ? undefined : navigator.storage,
+): Promise<boolean> {
+  try {
+    if (!manager?.persist) {
+      return false
+    }
+    if (manager.persisted && (await manager.persisted())) {
+      return true
+    }
+    return await manager.persist()
+  } catch {
+    return false
+  }
+}
+
+export function browserStorage(): Storage | undefined {
   try {
     return typeof localStorage === 'undefined' ? undefined : localStorage
   } catch {

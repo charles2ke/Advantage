@@ -232,6 +232,11 @@ main:focus {
   outline-offset: 2px;
 }
 
+.save-warning {
+  width: min(1120px, 100% - 2rem);
+  margin: 1rem auto 0;
+}
+
 .page {
   flex: 1;
   padding: 2rem 0 3rem;
@@ -492,6 +497,7 @@ main:focus {
 
 input[type='text'],
 input[type='email'],
+input[type='password'],
 input[type='url'],
 input[type='search'],
 input[type='date'],
@@ -1225,4 +1231,40 @@ legend {
   .product-card:hover .product-icon svg {
     transform: scale(1.1) rotate(-4deg);
   }
+}
+
+.account {
+  max-width: 40rem;
+}
+
+.account > .card + .card {
+  margin-top: 1.5rem;
+}
+
+.account > .section {
+  margin-bottom: 0;
+}
+
+/* With the navigation hidden while data is locked, the theme toggle keeps its place on the right. */
+.brand + .theme-toggle {
+  margin-left: auto;
+}
+
+.passkey-list {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 1rem;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.passkey-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
 }

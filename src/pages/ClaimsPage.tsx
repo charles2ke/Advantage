@@ -24,6 +24,7 @@ import {
 import type { Claim, ClaimAttachment, ClaimStatus } from '../domain/types'
 import { navigate } from '../router'
 import { newId, useApp } from '../state/AppContext'
+import { policyByNumber } from '../state/selectors'
 
 const transitionNotes: Record<ClaimStatus, string> = {
   submitted: 'Claim received.',
@@ -163,7 +164,7 @@ export function ClaimsPage() {
       amountClaimed: Number(amountClaimed),
       attachments,
     }
-    const policy = state.policies.find((candidate) => candidate.policyNumber === policyNumber)
+    const policy = policyByNumber(state, policyNumber)
     const now = new Date()
     const found = validateClaimInput(input, policy, now, state.claims)
     setErrors(found)
@@ -409,7 +410,7 @@ function ClaimCard({
 }) {
   const { state } = useApp()
   const [note, setNote] = useState('')
-  const policy = state.policies.find((candidate) => candidate.policyNumber === claim.policyNumber)
+  const policy = policyByNumber(state, claim.policyNumber)
   const product = getProduct(claim.productId)
   const nextStatuses = claimTransitions[claim.status]
   const settled =

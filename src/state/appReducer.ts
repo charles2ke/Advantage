@@ -9,7 +9,7 @@ import { cancelPolicy, isRenewable, issuePolicy, renewPolicy } from '../domain/p
 import { createQuote, quoteStatus } from '../domain/rating'
 import { defaultSettings, type PlatformSettings } from '../domain/settings'
 import type { ClaimStatus, Policy, QuoteInput } from '../domain/types'
-import { renewalPremium } from './selectors'
+import { policyByNumber, renewalPremium } from './selectors'
 import type { AppState } from './storage'
 
 export type AppAction =
@@ -99,9 +99,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return replacePolicy(state, policy, renewPolicy(policy, now, renewalPremium(state, policy, now)))
     }
     case 'claim/created': {
-      const policy = state.policies.find(
-        (candidate) => candidate.policyNumber === action.input.policyNumber,
-      )
+      const policy = policyByNumber(state, action.input.policyNumber)
       const now = new Date(action.now)
       if (!policy || validateClaimInput(action.input, policy, now, state.claims).length > 0) {
         return state
@@ -119,9 +117,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       if (!claim || !canTransition(claim.status, action.status)) {
         return state
       }
-      const policy = state.policies.find(
-        (candidate) => candidate.policyNumber === claim.policyNumber,
-      )
+      const policy = policyByNumber(state, claim.policyNumber)
       const advanced = advanceClaim(claim, action.status, action.note, new Date(action.now), policy)
       return {
         ...state,
