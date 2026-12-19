@@ -70,7 +70,7 @@ export function findDate(text: string): string | undefined {
   return found?.date
 }
 
-const amountPattern = /(?:£|GBP)?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?/i
+const amountPattern = /(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?/
 const currencyAmountPattern = /(?:£|GBP)\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?/gi
 
 function readAmount(match: RegExpExecArray | null): number | undefined {

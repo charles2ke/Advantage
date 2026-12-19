@@ -108,6 +108,15 @@ describe('extractClaimDetails', () => {
     expect(extractClaimDetails(text, policies).amountClaimed).toBe(750.5)
   })
 
+  it('reads labelled amounts without scanning whitespace repeatedly', () => {
+    for (const value of ['£1,250.50', 'GBP 1,250.50', '1,250.50']) {
+      expect(extractClaimDetails(`Amount: ${value}`, policies).amountClaimed).toBe(1250.5)
+    }
+    const started = performance.now()
+    expect(extractClaimDetails(`Amount: x${' '.repeat(200_000)}y`, policies).amountClaimed).toBeUndefined()
+    expect(performance.now() - started).toBeLessThan(1000)
+  })
+
   it('falls back to the first date, the largest sum and the first sentence', () => {
     const text = [
       'Hi, a pipe burst in the kitchen on 3 April 2026 and flooded the floor.',
