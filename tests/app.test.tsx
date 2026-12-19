@@ -648,6 +648,30 @@ describe('Handling claims', () => {
 })
 
 describe('Keeping data safe', () => {
+  it('keeps an unquarantined original until clear data is confirmed', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem(STORAGE_KEY, '{"private":')
+    window.location.hash = '/admin'
+    const originalSetItem = Storage.prototype.setItem
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === UNREADABLE_STORAGE_KEY) throw new DOMException('Full', 'QuotaExceededError')
+      originalSetItem.call(this, key, value)
+    })
+    try {
+      renderApp()
+      expect(localStorage.getItem(STORAGE_KEY)).toBe('{"private":')
+      expect(screen.getByText(/latest changes could not be saved/i)).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Clear all data' }))
+      await user.click(screen.getByRole('button', { name: 'Keep data' }))
+      expect(localStorage.getItem(STORAGE_KEY)).toBe('{"private":')
+      await user.click(screen.getByRole('button', { name: 'Clear all data' }))
+      await user.click(screen.getByRole('button', { name: 'Yes, clear all data' }))
+      expect(localStorage.getItem(STORAGE_KEY)).not.toContain('{"private":')
+    } finally {
+      setItem.mockRestore()
+    }
+  })
+
   it('removes the unreadable recovery copy only after confirming clear data', async () => {
     const user = userEvent.setup()
     const settings = { ...emptyState.settings, brandName: 'Northwind Cover' }

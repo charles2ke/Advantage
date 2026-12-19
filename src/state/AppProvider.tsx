@@ -44,6 +44,10 @@ async function readVault(dataKey: CryptoKey): Promise<AppState> {
   return raw ? decryptState(raw, dataKey) : emptyState
 }
 
+function sameAccount(a: Account | null, b: Account | null): boolean {
+  return !!a && !!b && a.createdAt === b.createdAt && a.password.salt === b.password.salt
+}
+
 export function AppProvider({ children }: { children: ReactNode }) {
   const [account, setAccount] = useState<Account | null>(() => loadAccount(browserStorage()))
   const [state, dispatch] = useReducer(appReducer, undefined, () =>
@@ -59,9 +63,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const stateFromStorage = useRef<AppState | null>(null)
   const stateRef = useRef(state)
   const accountRef = useRef(account)
+  const lifecycle = useRef(0)
   // Encrypted saves run one after another so that an older one never lands last.
   const saving = useRef<Promise<void>>(Promise.resolve())
   const [saveFailed, setSaveFailed] = useState(false)
+
+  const enqueueSave = useCallback((next: AppState, key: CryptoKey): Promise<boolean> => {
+    const result = saving.current.then(async () => {
+      try {
+        const sealed = await encryptState(next, key)
+        if (dataKey.current !== key) return false
+        const storage = browserStorage()
+        if (!storage) return false
+        storage.setItem(VAULT_KEY, sealed)
+        return true
+      } catch {
+        return false
+      }
+    })
+    saving.current = result.then(() => undefined)
+    return result
+  }, [])
 
   useEffect(() => {
     stateRef.current = state
@@ -83,35 +105,44 @@ export function AppProvider({ children }: { children: ReactNode }) {
       )
       return
     }
-    saving.current = saving.current.then(async () => {
-      let saved = false
-      try {
-        const sealed = await encryptState(state, key)
-        // The account may have been locked or deleted while the data was encrypted.
-        if (dataKey.current !== key) {
-          return
-        }
-        browserStorage()?.setItem(VAULT_KEY, sealed)
-        saved = true
-      } catch {
-        saved = false
-      }
+    void enqueueSave(state, key).then((saved) => {
       if (dataKey.current === key) {
         setSaveFailed(!saved)
       }
     })
-  }, [state, status])
+  }, [enqueueSave, state, status])
 
   useEffect(() => {
     void requestPersistentStorage()
   }, [])
 
-  const lock = useCallback(() => {
+  const discardAndLock = useCallback(() => {
+    lifecycle.current += 1
     dataKey.current = null
     setUnlocked(false)
     setSaveFailed(false)
     replaceState(emptyState)
   }, [replaceState])
+
+  const lock = useCallback(async () => {
+    const key = dataKey.current
+    if (!key) return false
+    await saving.current
+    while (dataKey.current === key) {
+      const current = stateRef.current
+      const saved = await enqueueSave(current, key)
+      if (dataKey.current !== key) return false
+      if (!saved) {
+        setSaveFailed(true)
+        return false
+      }
+      if (current === stateRef.current) {
+        discardAndLock()
+        return true
+      }
+    }
+    return false
+  }, [discardAndLock, enqueueSave])
 
   useEffect(() => {
     async function handleStorage(event: StorageEvent) {
@@ -124,6 +155,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!stored) {
         // No account, or another tab deleted it: back to unencrypted data.
         if (current) {
+          lifecycle.current += 1
+          accountRef.current = null
           dataKey.current = null
           setUnlocked(false)
           setAccount(null)
@@ -132,11 +165,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return
       }
       const key = dataKey.current
-      if (!key || !current || stored.createdAt !== current.createdAt) {
+      if (!key || !sameAccount(stored, current)) {
         // Another tab created an account (or a different one); its key is not known here.
-        if (key || !current) {
-          lock()
+        if (key || !sameAccount(stored, current)) {
+          discardAndLock()
         }
+        accountRef.current = stored
         setAccount(stored)
         return
       }
@@ -157,11 +191,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
-  }, [lock, replaceState])
+  }, [discardAndLock, replaceState])
 
   const unlockWith = useCallback(
-    async (key: CryptoKey) => {
+    async (key: CryptoKey, expected: Account, generation: number) => {
+      const checkAccount = () => {
+        if (
+          lifecycle.current !== generation ||
+          !sameAccount(accountRef.current, expected) ||
+          !sameAccount(loadAccount(browserStorage()), expected)
+        ) {
+          throw new VaultError('The account changed while unlocking. Try again.')
+        }
+      }
+      checkAccount()
       const next = await readVault(key)
+      checkAccount()
       dataKey.current = key
       replaceState(next)
       setUnlocked(true)
@@ -219,6 +264,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         storage.removeItem(STORAGE_KEY)
         dataKey.current = created.dataKey
         stateFromStorage.current = current
+        lifecycle.current += 1
+        accountRef.current = created.account
         setAccount(created.account)
         setUnlocked(true)
         setSaveFailed(false)
@@ -227,18 +274,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (!account) {
           return false
         }
+        const generation = lifecycle.current
         const key = await unlockWithPasswordKey(account, password)
         if (!key) {
           return false
         }
-        await unlockWith(key)
+        await unlockWith(key, account, generation)
         return true
       },
       async unlockWithPasskey() {
         if (!account) {
           return
         }
-        await unlockWith(await unlockWithPasskeyKey(account, navigator.credentials))
+        const generation = lifecycle.current
+        await unlockWith(await unlockWithPasskeyKey(account, navigator.credentials), account, generation)
       },
       async addPasskey() {
         const key = dataKey.current
@@ -273,7 +322,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setAccount(updated)
       },
       lock,
+      discardAndLock,
       deleteAccount() {
+        lifecycle.current += 1
+        accountRef.current = null
         dataKey.current = null
         const storage = browserStorage()
         storage?.removeItem(VAULT_KEY)
@@ -284,7 +336,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         replaceState(emptyState)
       },
     }),
-    [account, lock, replaceState, status, unlockWith],
+    [account, discardAndLock, lock, replaceState, status, unlockWith],
   )
 
   const value = useMemo(() => ({ state, dispatch, saveFailed }), [state, saveFailed])

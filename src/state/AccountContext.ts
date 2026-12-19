@@ -18,7 +18,8 @@ export interface AccountContextValue {
   unlockWithPasskey: () => Promise<void>
   addPasskey: () => Promise<void>
   removePasskey: (id: string) => void
-  lock: () => void
+  lock: () => Promise<boolean>
+  discardAndLock: () => void
   /** Removes the account and every record encrypted with it. */
   deleteAccount: () => void
 }
@@ -33,7 +34,8 @@ export const AccountContext = createContext<AccountContextValue>({
   unlockWithPasskey: notReady,
   addPasskey: notReady,
   removePasskey: () => undefined,
-  lock: () => undefined,
+  lock: async () => false,
+  discardAndLock: () => undefined,
   deleteAccount: () => undefined,
 })
 

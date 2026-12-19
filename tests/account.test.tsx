@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../src/App'
@@ -8,7 +8,20 @@ import { AppProvider } from '../src/state/AppProvider'
 import { emptyState, saveState, STORAGE_KEY, UNREADABLE_STORAGE_KEY } from '../src/state/storage'
 import { ACCOUNT_KEY, VAULT_KEY } from '../src/state/vault'
 
-const hooks = vi.hoisted(() => ({ whileDeriving: undefined as (() => Promise<void>) | undefined }))
+const hooks = vi.hoisted(() => ({
+  whileDeriving: undefined as (() => Promise<void>) | undefined,
+  whileEncrypting: undefined as (() => Promise<void>) | undefined,
+  whileDecrypting: undefined as (() => Promise<void>) | undefined,
+  storageUnavailable: false,
+}))
+
+vi.mock('../src/state/storage', async (importOriginal) => {
+  const storage = await importOriginal<typeof import('../src/state/storage')>()
+  return {
+    ...storage,
+    browserStorage: () => (hooks.storageUnavailable ? undefined : storage.browserStorage()),
+  }
+})
 
 // Few PBKDF2 iterations keep the tests quick; the app uses PASSWORD_ITERATIONS.
 vi.mock('../src/state/vault', async (importOriginal) => {
@@ -19,6 +32,16 @@ vi.mock('../src/state/vault', async (importOriginal) => {
       const created = await vault.createAccount(name, password, new Date(), 1000)
       await hooks.whileDeriving?.()
       return created
+    },
+    encryptState: async (...args: Parameters<typeof vault.encryptState>) => {
+      const sealed = await vault.encryptState(...args)
+      await hooks.whileEncrypting?.()
+      return sealed
+    },
+    decryptState: async (...args: Parameters<typeof vault.decryptState>) => {
+      const state = await vault.decryptState(...args)
+      await hooks.whileDecrypting?.()
+      return state
     },
   }
 })
@@ -140,6 +163,172 @@ describe('Account and encryption', () => {
     await user.click(screen.getByRole('button', { name: 'Unlock' }))
     await user.click(await screen.findByRole('link', { name: /policies/i }))
     expect(screen.getByText('ADV-AUTO-000001')).toBeInTheDocument()
+  })
+
+  it('keeps unsaved changes unlocked until they can be saved or explicitly discarded', async () => {
+    const user = userEvent.setup()
+    await createAccount(user)
+    const originalSetItem = Storage.prototype.setItem
+    let full = true
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === VAULT_KEY && full) throw new DOMException('Full', 'QuotaExceededError')
+      originalSetItem.call(this, key, value)
+    })
+    try {
+      await user.click(screen.getByRole('link', { name: 'Admin' }))
+      await user.clear(screen.getByLabelText('Platform name'))
+      await user.type(screen.getByLabelText('Platform name'), 'Updated Cover')
+      await user.click(screen.getByRole('button', { name: 'Save settings' }))
+      expect(await screen.findByText(/latest changes could not be saved/i)).toBeInTheDocument()
+      await user.click(screen.getByRole('link', { name: 'Account' }))
+      await user.click(screen.getByRole('button', { name: 'Lock now' }))
+      expect(await screen.findByRole('group', { name: 'Unsaved changes' })).toHaveTextContent(
+        'Download a backup',
+      )
+      expect(screen.queryByRole('heading', { name: 'Unlock your data' })).not.toBeInTheDocument()
+      full = false
+      await user.click(screen.getByRole('button', { name: 'Lock now' }))
+      await screen.findByRole('heading', { name: 'Unlock your data' })
+      await user.type(screen.getByLabelText('Password'), PASSWORD)
+      await user.click(screen.getByRole('button', { name: 'Unlock' }))
+      await waitFor(() => expect(screen.getAllByRole('banner')[0]).toHaveTextContent('Updated Cover'))
+    } finally {
+      setItem.mockRestore()
+    }
+  })
+
+  it('waits for pending encrypted writes before locking', async () => {
+    const user = userEvent.setup()
+    await createAccount(user)
+    let release!: () => void
+    let started!: () => void
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    const began = new Promise<void>((resolve) => { started = resolve })
+    hooks.whileEncrypting = async () => { started(); await pending }
+    try {
+      await user.click(screen.getByRole('link', { name: 'Admin' }))
+      await user.clear(screen.getByLabelText('Platform name'))
+      await user.type(screen.getByLabelText('Platform name'), 'Pending Cover')
+      await user.click(screen.getByRole('button', { name: 'Save settings' }))
+      await began
+      await user.click(screen.getByRole('link', { name: 'Account' }))
+      await user.click(screen.getByRole('button', { name: 'Lock now' }))
+      expect(screen.getByRole('button', { name: 'Saving before locking…' })).toBeDisabled()
+      hooks.whileEncrypting = undefined
+      await act(async () => { release() })
+      await screen.findByRole('heading', { name: 'Unlock your data' })
+      await user.type(screen.getByLabelText('Password'), PASSWORD)
+      await user.click(screen.getByRole('button', { name: 'Unlock' }))
+      await waitFor(() => expect(screen.getAllByRole('banner')[0]).toHaveTextContent('Pending Cover'))
+    } finally {
+      hooks.whileEncrypting = undefined
+      release()
+    }
+  })
+
+  it('only discards failed saves after explicit confirmation', async () => {
+    const user = userEvent.setup()
+    await createAccount(user)
+    const originalSetItem = Storage.prototype.setItem
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === VAULT_KEY) throw new DOMException('Full', 'QuotaExceededError')
+      originalSetItem.call(this, key, value)
+    })
+    try {
+      await user.click(screen.getByRole('link', { name: 'Admin' }))
+      await user.clear(screen.getByLabelText('Platform name'))
+      await user.type(screen.getByLabelText('Platform name'), 'Unsaved Cover')
+      await user.click(screen.getByRole('button', { name: 'Save settings' }))
+      await user.click(screen.getByRole('link', { name: 'Account' }))
+      await user.click(screen.getByRole('button', { name: 'Lock now' }))
+      await user.click(await screen.findByRole('button', { name: 'Keep data unlocked' }))
+      expect(screen.getAllByRole('banner')[0]).toHaveTextContent('Unsaved Cover')
+      await user.click(screen.getByRole('button', { name: 'Lock now' }))
+      await user.click(await screen.findByRole('button', { name: 'Discard unsaved changes and lock' }))
+      await screen.findByRole('heading', { name: 'Unlock your data' })
+      setItem.mockRestore()
+      await user.type(screen.getByLabelText('Password'), PASSWORD)
+      await user.click(screen.getByRole('button', { name: 'Unlock' }))
+      await waitFor(() => expect(screen.getAllByRole('banner')[0]).not.toHaveTextContent('Unsaved Cover'))
+    } finally {
+      setItem.mockRestore()
+    }
+  })
+
+  it('reports encrypted save failure when browser storage is unavailable', async () => {
+    const user = userEvent.setup()
+    await createAccount(user)
+    try {
+      hooks.storageUnavailable = true
+      await user.click(screen.getByRole('link', { name: 'Admin' }))
+      await user.clear(screen.getByLabelText('Platform name'))
+      await user.type(screen.getByLabelText('Platform name'), 'Unsaved Cover')
+      await user.click(screen.getByRole('button', { name: 'Save settings' }))
+      expect(await screen.findByText(/latest changes could not be saved/i)).toBeInTheDocument()
+    } finally {
+      hooks.storageUnavailable = false
+    }
+  })
+
+  it('does not restore decrypted records after the account is deleted during unlock', async () => {
+    seedPolicy()
+    const user = userEvent.setup()
+    await createAccount(user)
+    await user.click(screen.getByRole('button', { name: 'Lock now' }))
+    await screen.findByRole('heading', { name: 'Unlock your data' })
+    let release!: () => void
+    let started!: () => void
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    const began = new Promise<void>((resolve) => { started = resolve })
+    hooks.whileDecrypting = async () => { started(); await pending }
+    try {
+      await user.type(screen.getByLabelText('Password'), PASSWORD)
+      await user.click(screen.getByRole('button', { name: 'Unlock' }))
+      await began
+      await user.click(screen.getByRole('button', { name: 'Delete the account and start again' }))
+      await user.click(screen.getByRole('button', { name: 'Yes, delete the account and its data' }))
+      await act(async () => { release() })
+      await user.click(screen.getByRole('link', { name: /policies/i }))
+      expect(screen.queryByText('ADV-AUTO-000001')).not.toBeInTheDocument()
+      expect(localStorage.getItem(ACCOUNT_KEY)).toBeNull()
+      expect(localStorage.getItem(STORAGE_KEY) ?? '').not.toContain('ADV-AUTO-000001')
+    } finally {
+      hooks.whileDecrypting = undefined
+      release()
+    }
+  })
+
+  it('does not unlock an account replaced in another tab during decryption', async () => {
+    seedPolicy()
+    const user = userEvent.setup()
+    await createAccount(user)
+    await user.click(screen.getByRole('button', { name: 'Lock now' }))
+    await screen.findByRole('heading', { name: 'Unlock your data' })
+    const vault = await vi.importActual<typeof import('../src/state/vault')>('../src/state/vault')
+    const other = await vault.createAccount('Ana', 'another long password', new Date(Date.now() + 1000), 1000)
+    const otherVault = await vault.encryptState(emptyState, other.dataKey)
+    let release!: () => void
+    let started!: () => void
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    const began = new Promise<void>((resolve) => { started = resolve })
+    hooks.whileDecrypting = async () => { started(); await pending }
+    try {
+      await user.type(screen.getByLabelText('Password'), PASSWORD)
+      await user.click(screen.getByRole('button', { name: 'Unlock' }))
+      await began
+      localStorage.setItem(VAULT_KEY, otherVault)
+      localStorage.setItem(ACCOUNT_KEY, JSON.stringify(other.account))
+      await act(async () => {
+        window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNT_KEY }))
+      })
+      await act(async () => { release() })
+      expect(screen.getByRole('heading', { name: 'Unlock your data' })).toBeInTheDocument()
+      expect(screen.queryByText('ADV-AUTO-000001')).not.toBeInTheDocument()
+      expect(localStorage.getItem(VAULT_KEY)).toBe(otherVault)
+    } finally {
+      hooks.whileDecrypting = undefined
+      release()
+    }
   })
 
   it('starts locked after a reload', async () => {

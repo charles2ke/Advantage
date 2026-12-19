@@ -309,6 +309,15 @@ describe('persistence', () => {
     expect(localStorage.getItem(UNREADABLE_STORAGE_KEY)).toBe('{"quotes": [')
   })
 
+  it('does not replace a different unreadable original when a recovery copy already exists', () => {
+    localStorage.setItem(UNREADABLE_STORAGE_KEY, 'first damaged record')
+    localStorage.setItem(STORAGE_KEY, 'second damaged record')
+    expect(loadState(localStorage)).toEqual(emptyState)
+    expect(saveState(run(issued), localStorage)).toBe(false)
+    expect(localStorage.getItem(STORAGE_KEY)).toBe('second damaged record')
+    expect(localStorage.getItem(UNREADABLE_STORAGE_KEY)).toBe('first damaged record')
+  })
+
   it('reports whether the state was saved', () => {
     const state = run(issued)
     const full = {

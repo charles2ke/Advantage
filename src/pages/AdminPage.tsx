@@ -570,7 +570,8 @@ export function AdminPage() {
               {confirmingReset ? (
                 <>
                   <span className="field__help">
-                    This cannot be undone. Download a backup first if you may need the data again.
+                    This cannot be undone. Unreadable recovery data is also discarded. Download a
+                    backup first if you may need the data again.
                   </span>
                   <button type="button" className="button button--danger" onClick={clearData}>
                     Yes, clear all data

@@ -113,11 +113,13 @@ function CreateAccount({ onCreated }: { onCreated: () => void }) {
 }
 
 function AccountDetails({ created }: { created: boolean }) {
-  const { account, addPasskey, removePasskey, lock, deleteAccount } = useAccount()
+  const { account, addPasskey, removePasskey, lock, discardAndLock, deleteAccount } = useAccount()
   const [passkeyError, setPasskeyError] = useState<string | null>(null)
   const [passkeyNotice, setPasskeyNotice] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [locking, setLocking] = useState(false)
+  const [lockFailed, setLockFailed] = useState(false)
   const supported = isPasskeySupported()
 
   if (!account) {
@@ -148,6 +150,12 @@ function AccountDetails({ created }: { created: boolean }) {
     }
   }
 
+  async function tryLock() {
+    setLocking(true)
+    setLockFailed(!(await lock()))
+    setLocking(false)
+  }
+
   return (
     <>
       {created && (
@@ -163,9 +171,29 @@ function AccountDetails({ created }: { created: boolean }) {
           AES-256-GCM before it is saved. It stays unlocked in this tab until you lock it or close
           the page.
         </p>
-        <button type="button" className="button button--secondary" onClick={lock}>
-          Lock now
+        <button type="button" className="button button--secondary" onClick={() => void tryLock()} disabled={locking}>
+          {locking ? 'Saving before locking…' : 'Lock now'}
         </button>
+        {lockFailed && (
+          <ConfirmPanel
+            label="Unsaved changes"
+            actions={
+              <>
+                <button type="button" className="button button--danger" onClick={discardAndLock}>
+                  Discard unsaved changes and lock
+                </button>
+                <button type="button" className="button button--secondary" onClick={() => setLockFailed(false)}>
+                  Keep data unlocked
+                </button>
+              </>
+            }
+          >
+            <p>
+              Your changes could not be saved. <a href="#/admin">Download a backup</a> before
+              locking, or discard the unsaved changes.
+            </p>
+          </ConfirmPanel>
+        )}
       </section>
 
       <section className="card section">
