@@ -7,7 +7,13 @@ import type { Applicant, QuoteInput } from '../src/domain/types'
 import { appReducer, type AppAction } from '../src/state/appReducer'
 import { AppProvider } from '../src/state/AppProvider'
 import { createBackup } from '../src/state/backup'
-import { emptyState, saveState, STORAGE_KEY, type AppState } from '../src/state/storage'
+import {
+  emptyState,
+  saveState,
+  STORAGE_KEY,
+  UNREADABLE_STORAGE_KEY,
+  type AppState,
+} from '../src/state/storage'
 import { resolveTheme, storedTheme, THEME_STORAGE_KEY } from '../src/theme'
 
 const today = new Date().toISOString().slice(0, 10)
@@ -642,6 +648,53 @@ describe('Handling claims', () => {
 })
 
 describe('Keeping data safe', () => {
+  it('removes the unreadable recovery copy only after confirming clear data', async () => {
+    const user = userEvent.setup()
+    const settings = { ...emptyState.settings, brandName: 'Northwind Cover' }
+    seed([
+      { type: 'settings/updated', settings },
+      ...buyPolicy('p1', daysAgo(10)),
+    ], '/admin')
+    localStorage.setItem(UNREADABLE_STORAGE_KEY, '{"private":')
+    localStorage.setItem('unrelated', 'keep')
+    renderApp()
+
+    await user.click(screen.getByRole('button', { name: 'Clear all data' }))
+    await user.click(screen.getByRole('button', { name: 'Keep data' }))
+    expect(localStorage.getItem(UNREADABLE_STORAGE_KEY)).toBe('{"private":')
+
+    await user.click(screen.getByRole('button', { name: 'Clear all data' }))
+    await user.click(screen.getByRole('button', { name: 'Yes, clear all data' }))
+
+    expect(localStorage.getItem(UNREADABLE_STORAGE_KEY)).toBeNull()
+    expect(localStorage.getItem('unrelated')).toBe('keep')
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toMatchObject({
+      settings: { brandName: 'Northwind Cover' },
+      quotes: [],
+      policies: [],
+      claims: [],
+    })
+  })
+
+  it('warns when the unreadable recovery copy cannot be removed', async () => {
+    const user = userEvent.setup()
+    window.location.hash = '/admin'
+    localStorage.setItem(UNREADABLE_STORAGE_KEY, '{"private":')
+    renderApp()
+    const removeItem = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new Error('Storage unavailable')
+    })
+    try {
+      await user.click(screen.getByRole('button', { name: 'Clear all data' }))
+      await user.click(screen.getByRole('button', { name: 'Yes, clear all data' }))
+
+      expect(screen.getByRole('alert')).toHaveTextContent(/recovery copy could not be removed/i)
+      expect(localStorage.getItem(UNREADABLE_STORAGE_KEY)).toBe('{"private":')
+    } finally {
+      removeItem.mockRestore()
+    }
+  })
+
   it('warns when changes cannot be saved and stops once they can', async () => {
     const user = userEvent.setup()
     seed([...buyPolicy('p1', daysAgo(30)), ...buyPolicy('p2', daysAgo(30))], '/policies')

@@ -12,7 +12,7 @@ import { integrationCatalog, type IntegrationId } from '../integrations/catalog'
 import type { ProductId } from '../domain/types'
 import { useApp } from '../state/AppContext'
 import { backupFileName, createBackup, readBackup, type BackupSummary } from '../state/backup'
-import type { AppState } from '../state/storage'
+import { browserStorage, UNREADABLE_STORAGE_KEY, type AppState } from '../state/storage'
 
 /** Browsers keep about 5 MB for each site, so a larger file could never be restored. */
 const MAX_BACKUP_BYTES = 5 * 1024 * 1024
@@ -48,6 +48,7 @@ export function AdminPage() {
   const [errors, setErrors] = useState<string[]>([])
   const [saved, setSaved] = useState(false)
   const [confirmingReset, setConfirmingReset] = useState(false)
+  const [recoveryClearFailed, setRecoveryClearFailed] = useState(false)
   const [checking, setChecking] = useState<IntegrationId | null>(null)
   const [checks, setChecks] = useState<Record<string, { ok: boolean; message: string }>>({})
   const [restore, setRestore] = useState<RestoreStep | null>(null)
@@ -133,6 +134,14 @@ export function AdminPage() {
   }
 
   function clearData() {
+    try {
+      const storage = browserStorage()
+      if (!storage) throw new Error('Storage unavailable')
+      storage.removeItem(UNREADABLE_STORAGE_KEY)
+      setRecoveryClearFailed(false)
+    } catch {
+      setRecoveryClearFailed(true)
+    }
     dispatch({ type: 'state/reset' })
     setConfirmingReset(false)
     setRestore(null)
@@ -551,6 +560,12 @@ export function AdminPage() {
               Clearing the data removes every quote, policy and claim stored in this browser. The
               platform settings above are kept.
             </p>
+            {recoveryClearFailed && (
+              <div className="alert alert--error" role="alert">
+                The unreadable recovery copy could not be removed. Clear this site's browser storage
+                to remove it.
+              </div>
+            )}
             <div className="button-row">
               {confirmingReset ? (
                 <>
