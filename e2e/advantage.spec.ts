@@ -355,7 +355,7 @@ test.describe('Advantage insurance platform', () => {
 
     await page.reload()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
-    await page.screenshot({ path: 'docs/screenshots/16-dark-mode.png', fullPage: true })
+    await page.screenshot({ path: 'docs/screenshots/17-dark-mode.png', fullPage: true })
 
     await page.getByRole('button', { name: 'Dark mode' }).click()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
@@ -381,12 +381,43 @@ test.describe('Advantage insurance platform', () => {
 
     await page.goto('/')
     await expect(page.getByRole('link', { name: 'Admin' })).toBeVisible()
-    await page.screenshot({ path: 'docs/screenshots/17-mobile.png', fullPage: true })
+    await page.screenshot({ path: 'docs/screenshots/18-mobile.png', fullPage: true })
 
     await buyMotorPolicy(page)
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     )
     expect(overflow).toBeLessThanOrEqual(0)
+  })
+
+  test('photos and documents fill in a claim and stay with it', async ({ page }) => {
+    await buyMotorPolicy(page)
+    await page.getByRole('link', { name: 'Claims' }).click()
+
+    await page.getByLabel('Photos and documents (optional)').setInputFiles([
+      {
+        name: 'repair-estimate.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from(
+          [
+            'Policy number: ADV-AUTO-000001',
+            `Date of incident: ${today}`,
+            'Description: Rear ended at a set of traffic lights on the ring road, no injuries.',
+            'Total: £2,400.00',
+          ].join('\n'),
+        ),
+      },
+      { name: 'rear-bumper.png', mimeType: 'image/png', buffer: Buffer.alloc(48 * 1024) },
+    ])
+
+    await expect(page.getByText(/We filled in the policy, date of the incident/)).toBeVisible()
+    await expect(page.getByLabel('Policy', { exact: true })).toHaveValue('ADV-AUTO-000001')
+    await expect(page.getByLabel('Date of the incident')).toHaveValue(today)
+    await expect(page.getByLabel('Amount claimed')).toHaveValue('2400')
+    await captureFullPage(page, '16-claim-attachments')
+
+    await page.getByRole('button', { name: 'Submit claim' }).click()
+    await expect(page.getByText('Claim CLM-000001 submitted.')).toBeVisible()
+    await expect(page.getByRole('article')).toContainText('rear-bumper.png')
   })
 })

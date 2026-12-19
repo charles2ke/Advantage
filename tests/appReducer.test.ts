@@ -233,6 +233,38 @@ describe('persistence', () => {
     expect(loadState(localStorage)).toEqual(state)
   })
 
+  it('keeps the attachments on a claim and drops claims with invalid ones', () => {
+    const attachments = [{ name: 'receipt.pdf', type: 'application/pdf', size: 5120 }]
+    const withClaim = run([
+      ...issued,
+      {
+        type: 'claim/created',
+        id: 'c1',
+        input: {
+          policyNumber: 'ADV-TRAVEL-000001',
+          incidentDate: '2026-02-10',
+          description: 'Suitcase did not arrive at the destination airport.',
+          amountClaimed: 400,
+          attachments,
+        },
+        now: '2026-02-11T00:00:00.000Z',
+      },
+    ])
+    saveState(withClaim, localStorage)
+
+    expect(loadState(localStorage).claims[0].attachments).toEqual(attachments)
+
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        ...withClaim,
+        claims: [{ ...withClaim.claims[0], attachments: [{ name: 'receipt.pdf', size: -1 }] }],
+      }),
+    )
+
+    expect(loadState(localStorage).claims).toEqual([])
+  })
+
   it('falls back to an empty state when the stored data is corrupt', () => {
     localStorage.setItem(STORAGE_KEY, 'not json')
     expect(loadState(localStorage)).toEqual(emptyState)
