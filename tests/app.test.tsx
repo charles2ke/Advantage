@@ -8,7 +8,7 @@ import { appReducer, type AppAction } from '../src/state/appReducer'
 import { AppProvider } from '../src/state/AppProvider'
 import { createBackup } from '../src/state/backup'
 import { emptyState, saveState, STORAGE_KEY, type AppState } from '../src/state/storage'
-import { THEME_STORAGE_KEY } from '../src/theme'
+import { resolveTheme, storedTheme, THEME_STORAGE_KEY } from '../src/theme'
 
 const today = new Date().toISOString().slice(0, 10)
 const DAY = 24 * 60 * 60 * 1000
@@ -119,6 +119,34 @@ describe('Advantage platform', () => {
     renderApp()
     expect(screen.getByRole('button', { name: 'Dark mode' })).toHaveAttribute('aria-pressed', 'true')
     expect(document.documentElement.dataset.theme).toBe('dark')
+  })
+
+  it.each([
+    [false, 'light'],
+    [true, 'dark'],
+  ] as const)('uses the system theme when storage reads fail (dark: %s)', (matches, expected) => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({
+      matches,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })))
+    const originalGetItem = Storage.prototype.getItem
+    const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
+      if (key === THEME_STORAGE_KEY) {
+        throw new Error('Storage unavailable')
+      }
+      return originalGetItem.call(this, key)
+    })
+
+    try {
+      expect(storedTheme()).toBeUndefined()
+      expect(resolveTheme()).toBe(expected)
+      renderApp()
+      expect(document.documentElement.dataset.theme).toBe(expected)
+    } finally {
+      getItem.mockRestore()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('keeps a theme choice when storage writes fail', async () => {

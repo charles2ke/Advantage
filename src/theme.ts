@@ -16,8 +16,12 @@ function storage(): Storage | undefined {
 
 /** The theme the customer picked, if they have picked one. */
 export function storedTheme(): Theme | undefined {
-  const value = storage()?.getItem(THEME_STORAGE_KEY)
-  return value === 'light' || value === 'dark' ? value : undefined
+  try {
+    const value = storage()?.getItem(THEME_STORAGE_KEY)
+    return value === 'light' || value === 'dark' ? value : undefined
+  } catch {
+    return undefined
+  }
 }
 
 function systemTheme(): Theme {
