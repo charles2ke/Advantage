@@ -178,6 +178,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (!storage) {
           throw new VaultError('Browser storage is switched off, so the account cannot be kept.')
         }
+        const checkRecovery = () => {
+          if (storage.getItem(UNREADABLE_STORAGE_KEY) !== null) {
+            throw new VaultError(
+              'Unreadable recovery data is still stored. Clear all data in the admin portal before creating an account; this discards the recovery copy.',
+            )
+          }
+          const raw = storage.getItem(STORAGE_KEY)
+          if (raw !== null) {
+            try {
+              const parsed: unknown = JSON.parse(raw)
+              if (!parsed || typeof parsed !== 'object') throw new Error()
+            } catch {
+              throw new VaultError(
+                'Unreadable recovery data is still stored. Clear all data in the admin portal before creating an account; this discards the recovery copy.',
+              )
+            }
+          }
+        }
+        checkRecovery()
         const created = await createAccountKeys(name, password)
         const current = stateRef.current
         const sealed = await encryptState(current, created.dataKey)
@@ -187,6 +206,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             'An account was created in another tab. Unlock it with that account’s password.',
           )
         }
+        checkRecovery()
         try {
           storage.setItem(VAULT_KEY, sealed)
           storage.setItem(ACCOUNT_KEY, JSON.stringify(created.account))
@@ -197,7 +217,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
         // The data is now kept encrypted, so the unencrypted copies are removed.
         storage.removeItem(STORAGE_KEY)
-        storage.removeItem(UNREADABLE_STORAGE_KEY)
         dataKey.current = created.dataKey
         stateFromStorage.current = current
         setAccount(created.account)

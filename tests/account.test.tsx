@@ -5,7 +5,7 @@ import { App } from '../src/App'
 import type { QuoteInput } from '../src/domain/types'
 import { appReducer } from '../src/state/appReducer'
 import { AppProvider } from '../src/state/AppProvider'
-import { emptyState, saveState, STORAGE_KEY } from '../src/state/storage'
+import { emptyState, saveState, STORAGE_KEY, UNREADABLE_STORAGE_KEY } from '../src/state/storage'
 import { ACCOUNT_KEY, VAULT_KEY } from '../src/state/vault'
 
 const hooks = vi.hoisted(() => ({ whileDeriving: undefined as (() => Promise<void>) | undefined }))
@@ -71,6 +71,21 @@ async function createAccount(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe('Account and encryption', () => {
+  it('does not create an account while unreadable recovery data exists', async () => {
+    localStorage.setItem(UNREADABLE_STORAGE_KEY, '{"private":')
+    const user = userEvent.setup()
+    window.location.hash = '/account'
+    renderApp()
+    await user.type(screen.getByLabelText('Your name'), 'Sam Okafor')
+    await user.type(screen.getByLabelText('Password'), PASSWORD)
+    await user.type(screen.getByLabelText('Confirm password'), PASSWORD)
+    await user.click(screen.getByRole('button', { name: 'Create account and encrypt my data' }))
+
+    expect(await screen.findByText(/Unreadable recovery data is still stored/)).toBeInTheDocument()
+    expect(localStorage.getItem(UNREADABLE_STORAGE_KEY)).toBe('{"private":')
+    expect(localStorage.getItem(ACCOUNT_KEY)).toBeNull()
+  })
+
   it('encrypts the data and removes the unencrypted copy', async () => {
     seedPolicy()
     const user = userEvent.setup()

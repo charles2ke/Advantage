@@ -12,7 +12,7 @@ import { integrationCatalog, type IntegrationId } from '../integrations/catalog'
 import type { ProductId } from '../domain/types'
 import { useApp } from '../state/AppContext'
 import { backupFileName, createBackup, readBackup, type BackupSummary } from '../state/backup'
-import { browserStorage, UNREADABLE_STORAGE_KEY, type AppState } from '../state/storage'
+import { browserStorage, discardUnreadable, type AppState } from '../state/storage'
 
 /** Browsers keep about 5 MB for each site, so a larger file could never be restored. */
 const MAX_BACKUP_BYTES = 5 * 1024 * 1024
@@ -137,7 +137,7 @@ export function AdminPage() {
     try {
       const storage = browserStorage()
       if (!storage) throw new Error('Storage unavailable')
-      storage.removeItem(UNREADABLE_STORAGE_KEY)
+      discardUnreadable(storage)
       setRecoveryClearFailed(false)
     } catch {
       setRecoveryClearFailed(true)

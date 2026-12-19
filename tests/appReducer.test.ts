@@ -291,6 +291,24 @@ describe('persistence', () => {
     expect(localStorage.getItem(UNREADABLE_STORAGE_KEY)).toBe('{"quotes": [')
   })
 
+  it('does not overwrite unreadable data when its recovery copy cannot be kept', () => {
+    localStorage.setItem(STORAGE_KEY, '{"quotes": [')
+    const originalSetItem = Storage.prototype.setItem
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation((key, value) => {
+      if (key === UNREADABLE_STORAGE_KEY) throw new DOMException('Full', 'QuotaExceededError')
+      return originalSetItem.call(localStorage, key, value)
+    })
+    try {
+      expect(loadState(localStorage)).toEqual(emptyState)
+      expect(saveState(run(issued), localStorage)).toBe(false)
+      expect(localStorage.getItem(STORAGE_KEY)).toBe('{"quotes": [')
+    } finally {
+      setItem.mockRestore()
+    }
+    expect(saveState(run(issued), localStorage)).toBe(true)
+    expect(localStorage.getItem(UNREADABLE_STORAGE_KEY)).toBe('{"quotes": [')
+  })
+
   it('reports whether the state was saved', () => {
     const state = run(issued)
     const full = {

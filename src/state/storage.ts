@@ -355,14 +355,31 @@ export function coerceState(value: unknown): AppState {
  */
 export const UNREADABLE_STORAGE_KEY = `${STORAGE_KEY}.unreadable`
 
-function keepUnreadable(storage: Storage, raw: string): void {
+function isUnreadable(raw: string): boolean {
+  try {
+    return !isRecord(JSON.parse(raw))
+  } catch {
+    return true
+  }
+}
+
+function keepUnreadable(storage: Storage, raw: string): boolean {
   try {
     if (storage.getItem(UNREADABLE_STORAGE_KEY) === null) {
       storage.setItem(UNREADABLE_STORAGE_KEY, raw)
     }
+    return storage.getItem(UNREADABLE_STORAGE_KEY) === raw
   } catch {
-    // Nothing more can be done when storage is full or unavailable.
+    return false
   }
+}
+
+export function discardUnreadable(storage: Storage): void {
+  const raw = storage.getItem(STORAGE_KEY)
+  if (raw !== null && isUnreadable(raw)) {
+    storage.removeItem(STORAGE_KEY)
+  }
+  storage.removeItem(UNREADABLE_STORAGE_KEY)
 }
 
 /** Reads persisted state, falling back to an empty state when it is missing or corrupt. */
@@ -376,7 +393,7 @@ export function loadState(storage: Storage | undefined = browserStorage()): AppS
   } catch {
     return emptyState
   }
-  if (!raw) {
+  if (raw === null) {
     return emptyState
   }
   let parsed: unknown
@@ -402,8 +419,12 @@ export function saveState(state: AppState, storage: Storage | undefined = browse
   }
   try {
     const serialised = JSON.stringify(state)
+    const raw = storage.getItem(STORAGE_KEY)
+    if (raw !== null && isUnreadable(raw) && !keepUnreadable(storage, raw)) {
+      return false
+    }
     // Writing unchanged data would still notify every other open tab.
-    if (storage.getItem(STORAGE_KEY) !== serialised) {
+    if (raw !== serialised) {
       storage.setItem(STORAGE_KEY, serialised)
     }
     return true
