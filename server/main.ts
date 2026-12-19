@@ -8,7 +8,7 @@ import { fileStore } from './store'
  * - ADVANTAGE_API_TOKEN       required, at least 32 characters
  * - ADVANTAGE_DATA_FILE       where the data is kept (default data/advantage.json)
  * - ADVANTAGE_ALLOWED_ORIGINS comma separated browser origins allowed to call the API
- * - ADVANTAGE_TRUST_PROXY     set to 1 behind a reverse proxy that sets X-Forwarded-For
+ * - ADVANTAGE_TRUST_PROXY     set to 1 behind one reverse proxy that appends to X-Forwarded-For
  * - HOST, PORT                address to listen on (default 127.0.0.1:8787)
  */
 async function main(): Promise<void> {

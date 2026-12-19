@@ -254,7 +254,7 @@ storage and does not call the API yet; the API is for running the platform from 
 - **Secure.** Every route that returns customer data or changes anything needs the API token in an
   `Authorization` header as a Bearer token, compared in constant time. Request bodies must be JSON,
   are size limited (64 KB, 640 KB for a backup) and are validated field by field; unknown fields in
-  quotes, claims and settings are dropped. Each client is limited to 120 requests a minute, responses carry `no-store`,
+  quotes, claims and settings are dropped. Each client (each /64 network for IPv6) is limited to 120 requests a minute, responses carry `no-store`,
   `nosniff`, a `default-src 'none'` Content Security Policy and HSTS, only the configured browser
   origins get CORS headers, slow clients are timed out, and errors never include stack traces. The
   data file is created readable by its owner only.
@@ -273,7 +273,7 @@ ADVANTAGE_API_TOKEN=$(openssl rand -hex 32) npm run start:server
 | `ADVANTAGE_API_TOKEN` | — (required) | Secret of at least 32 characters that clients send in the `Authorization` header as a Bearer token |
 | `ADVANTAGE_DATA_FILE` | `data/advantage.json` | Where the data is kept |
 | `ADVANTAGE_ALLOWED_ORIGINS` | none | Comma separated browser origins allowed to call the API |
-| `ADVANTAGE_TRUST_PROXY` | off | Set to `1` behind a reverse proxy, so the rate limit uses `X-Forwarded-For` |
+| `ADVANTAGE_TRUST_PROXY` | off | Set to `1` behind exactly one reverse proxy that appends the client address to `X-Forwarded-For`; the rate limit then uses the last address in it |
 | `HOST`, `PORT` | `127.0.0.1`, `8787` | Address to listen on |
 
 The API serves plain HTTP; put it behind a reverse proxy that terminates TLS before exposing it.

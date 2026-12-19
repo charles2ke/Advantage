@@ -25,7 +25,7 @@ export interface ApiOptions {
   allowedOrigins?: string[]
   /** Requests each client may make per window before receiving 429. */
   rateLimit?: { windowMs: number; max: number }
-  /** Use the first X-Forwarded-For address as the client, when running behind a proxy. */
+  /** Use the last X-Forwarded-For address, added by the proxy in front, as the client. */
   trustProxy?: boolean
   /** Largest request body accepted, in bytes. Restoring a backup allows ten times this. */
   maxBodyBytes?: number
@@ -94,18 +94,54 @@ function tokenMatches(expected: Buffer, header: string | undefined): boolean {
   return timingSafeEqual(expected, digest(header.slice(scheme.length).trim()))
 }
 
-/** Counts requests per client in fixed windows. */
+const MAX_TRACKED_CLIENTS = 10_000
+
+/**
+ * Groups IPv6 clients by their /64 network, which one subscriber usually
+ * holds whole, so rotating addresses inside it does not get a new allowance.
+ */
+export function rateLimitKey(address: string): string {
+  const plain = address.split('%')[0].toLowerCase()
+  if (!plain.includes(':')) {
+    return plain
+  }
+  if (plain.startsWith('::ffff:') && plain.includes('.')) {
+    return plain.slice('::ffff:'.length)
+  }
+  const [head, tail] = plain.split('::')
+  const start = head ? head.split(':') : []
+  const end = tail ? tail.split(':') : []
+  const groups =
+    tail === undefined ? start : [...start, ...Array(Math.max(0, 8 - start.length - end.length)).fill('0'), ...end]
+  return `${groups
+    .slice(0, 4)
+    .map((group) => group.replace(/^0+(?=.)/, ''))
+    .join(':')}::/64`
+}
+
+/**
+ * Counts requests per client in fixed windows. At most MAX_TRACKED_CLIENTS
+ * are tracked: expired windows are cleared at most once a window, and the
+ * oldest client is forgotten when the table is still full, so a flood of new
+ * addresses can neither grow memory nor make every request scan the table.
+ */
 function createRateLimiter({ windowMs, max }: { windowMs: number; max: number }) {
   const clients = new Map<string, { count: number; resetAt: number }>()
+  let nextSweep = 0
   return (client: string, now: number) => {
     let entry = clients.get(client)
     if (!entry || entry.resetAt <= now) {
-      if (clients.size >= 10_000) {
+      clients.delete(client)
+      if (clients.size >= MAX_TRACKED_CLIENTS && now >= nextSweep) {
+        nextSweep = now + windowMs
         for (const [key, value] of clients) {
           if (value.resetAt <= now) {
             clients.delete(key)
           }
         }
+      }
+      if (clients.size >= MAX_TRACKED_CLIENTS) {
+        clients.delete(clients.keys().next().value!)
       }
       entry = { count: 0, resetAt: now + windowMs }
       clients.set(client, entry)
@@ -514,9 +550,10 @@ export async function createApi(options: ApiOptions) {
   function clientAddress(request: IncomingMessage): string {
     const forwarded = request.headers['x-forwarded-for']
     if (options.trustProxy && typeof forwarded === 'string' && forwarded.trim()) {
-      return forwarded.split(',')[0].trim()
+      // The proxy appends the address it saw; anything before it was sent by the client.
+      return rateLimitKey(forwarded.split(',').at(-1)!.trim())
     }
-    return request.socket.remoteAddress ?? 'unknown'
+    return rateLimitKey(request.socket.remoteAddress ?? 'unknown')
   }
 
   function send(

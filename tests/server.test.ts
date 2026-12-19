@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { createApiServer, type ApiOptions } from '../server/app'
+import { createApiServer, rateLimitKey, type ApiOptions } from '../server/app'
 import { fileStore, memoryStore, type StateStore } from '../server/store'
 import { defaultSettings } from '../src/domain/settings'
 import { emptyState } from '../src/state/storage'
@@ -252,6 +252,24 @@ describe('API server', () => {
     const limited = await api.raw('/api/health')
     expect(limited.status).toBe(429)
     expect(Number(limited.headers.get('retry-after'))).toBeGreaterThan(0)
+  })
+
+  it('counts requests behind a proxy by the address the proxy added', async () => {
+    const api = await start({ rateLimit: { windowMs: 60_000, max: 1 }, trustProxy: true })
+    const from = (forwarded: string) => api.raw('/api/health', { headers: { 'X-Forwarded-For': forwarded } })
+    expect((await from('1.1.1.1, 203.0.113.7')).status).toBe(200)
+    // A client cannot get a fresh allowance by writing its own address first.
+    expect((await from('2.2.2.2, 203.0.113.7')).status).toBe(429)
+    expect((await from('203.0.113.8')).status).toBe(200)
+  })
+
+  it('groups IPv6 clients by network', () => {
+    expect(rateLimitKey('2001:db8:aa:1::5')).toBe('2001:db8:aa:1::/64')
+    expect(rateLimitKey('2001:0db8:00aa:0001:ffff:1:2:3')).toBe('2001:db8:aa:1::/64')
+    expect(rateLimitKey('2001:db8::1')).toBe('2001:db8:0:0::/64')
+    expect(rateLimitKey('::1')).toBe('0:0:0:0::/64')
+    expect(rateLimitKey('::ffff:127.0.0.1')).toBe('127.0.0.1')
+    expect(rateLimitKey('192.0.2.1')).toBe('192.0.2.1')
   })
 
   it('only allows the configured browser origins', async () => {
