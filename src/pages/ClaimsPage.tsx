@@ -97,7 +97,6 @@ export function ClaimsPage() {
       return
     }
     setAttachments((current) => [...current, ...added])
-    fileRead.current += 1
     const read = fileRead.current
 
     const policyNumbers = claimablePolicies.map((policy) => policy.policyNumber)
@@ -121,18 +120,22 @@ export function ClaimsPage() {
     const filled: (keyof ClaimDetails)[] = []
     if (found.policyNumber && !policyNumber) {
       setPolicyNumber(found.policyNumber)
+      form.current.policyNumber = found.policyNumber
       filled.push('policyNumber')
     }
     if (found.incidentDate && !incidentDate) {
       setIncidentDate(found.incidentDate)
+      form.current.incidentDate = found.incidentDate
       filled.push('incidentDate')
     }
     if (found.description && !description.trim()) {
       setDescription(found.description)
+      form.current.description = found.description
       filled.push('description')
     }
     if (found.amountClaimed !== undefined && !amountClaimed) {
       setAmountClaimed(String(found.amountClaimed))
+      form.current.amountClaimed = String(found.amountClaimed)
       filled.push('amountClaimed')
     }
     setAutofill({

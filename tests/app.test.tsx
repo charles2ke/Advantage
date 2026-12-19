@@ -492,6 +492,45 @@ describe('Handling claims', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/video\.jpg is larger than 10 MB/i)
     expect(screen.queryByRole('list', { name: /attached files/i })).not.toBeInTheDocument()
   })
+
+  it('preserves pending reads when more files are attached', async () => {
+    const user = userEvent.setup()
+    seed(buyPolicy('p1', daysAgo(30)), '/claims')
+    renderApp()
+    let finishFirst!: (text: string) => void
+    let finishSecond!: (text: string) => void
+    const first = new File([''], 'first.txt', { type: 'text/plain' })
+    const second = new File([''], 'second.txt', { type: 'text/plain' })
+    Object.defineProperty(first, 'text', { value: () => new Promise<string>((resolve) => { finishFirst = resolve }) })
+    Object.defineProperty(second, 'text', { value: () => new Promise<string>((resolve) => { finishSecond = resolve }) })
+    const picker = screen.getByLabelText(/photos and documents/i)
+
+    await user.upload(picker, first)
+    await user.upload(picker, second)
+    await user.upload(picker, new File([''], 'photo.png', { type: 'image/png' }))
+    await act(async () => {
+      finishFirst('Description: First report')
+      finishSecond('Description: Second report\nTotal: £250')
+    })
+
+    expect(screen.getByLabelText(/what happened/i)).toHaveValue('First report')
+    expect(screen.getByLabelText(/amount claimed/i)).toHaveValue(250)
+    expect(within(screen.getByRole('list', { name: /attached files/i })).getAllByRole('listitem')).toHaveLength(3)
+  })
+
+  it('ignores pending reads after an attachment is removed', async () => {
+    const user = userEvent.setup()
+    seed(buyPolicy('p1', daysAgo(30)), '/claims')
+    renderApp()
+    let finish!: (text: string) => void
+    const file = new File([''], 'slow.txt', { type: 'text/plain' })
+    Object.defineProperty(file, 'text', { value: () => new Promise<string>((resolve) => { finish = resolve }) })
+    await user.upload(screen.getByLabelText(/photos and documents/i), file)
+    await user.click(screen.getByRole('button', { name: /remove slow\.txt/i }))
+    await act(async () => { finish('Description: Removed report') })
+
+    expect(screen.getByLabelText(/what happened/i)).toHaveValue('')
+  })
 })
 
 describe('Keeping data safe', () => {
