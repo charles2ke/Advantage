@@ -15,7 +15,7 @@ function subscribe(onChange: () => void): () => void {
 
 export function navigate(path: string): void {
   window.location.hash = path
-  window.scrollTo({ top: 0 })
+  window.scrollTo({ top: 0, behavior: 'instant' })
 }
 
 /** Minimal hash based router: keeps the app deployable as static files. */

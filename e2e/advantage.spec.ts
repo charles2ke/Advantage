@@ -325,4 +325,68 @@ test.describe('Advantage insurance platform', () => {
     await expect(page.getByLabel('Full name')).toHaveValue('Alex Turner')
     await captureFullPage(page, '15-quote-prefill')
   })
+
+  test('following a link from further down a page shows the new page from the top', async ({
+    page,
+  }) => {
+    await buyMotorPolicy(page)
+    await page.mouse.wheel(0, 600)
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+
+    await page.getByRole('link', { name: /Policies/ }).click()
+
+    const title = page.getByRole('heading', { level: 1, name: 'Your policies' })
+    await expect(title).toBeVisible()
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+    const header = await page.locator('.site-header').boundingBox()
+    const heading = await title.boundingBox()
+    expect(heading!.y).toBeGreaterThanOrEqual(header!.y + header!.height)
+  })
+
+  test('dark mode can be switched on and is remembered', async ({ page }) => {
+    await page.goto('/')
+    const toggle = page.getByRole('button', { name: 'Dark mode' })
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(10, 17, 32)')
+
+    await page.reload()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    await page.screenshot({ path: 'docs/screenshots/16-dark-mode.png', fullPage: true })
+
+    await page.getByRole('button', { name: 'Dark mode' }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  })
+
+  test('dark mode follows the system setting until a choice is made', async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.goto('/')
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  })
+
+  test('pages fit a phone screen without sideways scrolling', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 })
+
+    for (const path of ['/', '/#/quote', '/#/quote/auto', '/#/policies', '/#/claims', '/#/admin']) {
+      await page.goto(path)
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      )
+      expect(overflow, `horizontal overflow on ${path}`).toBeLessThanOrEqual(0)
+    }
+
+    await page.goto('/')
+    await expect(page.getByRole('link', { name: 'Admin' })).toBeVisible()
+    await page.screenshot({ path: 'docs/screenshots/17-mobile.png', fullPage: true })
+
+    await buyMotorPolicy(page)
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    )
+    expect(overflow).toBeLessThanOrEqual(0)
+  })
 })

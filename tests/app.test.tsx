@@ -8,6 +8,7 @@ import { appReducer, type AppAction } from '../src/state/appReducer'
 import { AppProvider } from '../src/state/AppProvider'
 import { createBackup } from '../src/state/backup'
 import { emptyState, saveState, STORAGE_KEY, type AppState } from '../src/state/storage'
+import { THEME_STORAGE_KEY } from '../src/theme'
 
 const today = new Date().toISOString().slice(0, 10)
 const DAY = 24 * 60 * 60 * 1000
@@ -99,6 +100,36 @@ describe('Advantage platform', () => {
     expect(screen.getByRole('heading', { name: /insurance that works/i })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Motor insurance' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Travel insurance' })).toBeInTheDocument()
+  })
+
+  it('switches to dark mode and remembers the choice', async () => {
+    const user = userEvent.setup()
+    const { unmount } = renderApp()
+
+    const toggle = screen.getByRole('button', { name: 'Dark mode' })
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    expect(document.documentElement.dataset.theme).toBe('light')
+
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    expect(document.documentElement.dataset.theme).toBe('dark')
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark')
+
+    unmount()
+    renderApp()
+    expect(screen.getByRole('button', { name: 'Dark mode' })).toHaveAttribute('aria-pressed', 'true')
+    expect(document.documentElement.dataset.theme).toBe('dark')
+  })
+
+  it('starts each page at the top so the sticky header does not cover its title', async () => {
+    const user = userEvent.setup()
+    renderApp()
+    vi.mocked(window.scrollTo).mockClear()
+
+    await user.click(screen.getByRole('link', { name: 'Claims' }))
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Claims' })).toBeInTheDocument()
+    expect(window.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: 'instant' })
   })
 
   it('illustrates each type of insurance with its own decorative graphic', () => {
