@@ -30,8 +30,8 @@
     "jsdom": "^30.0.1",
     "oxlint": "^1.79.0",
     "typescript": "~6.0.2",
-    "vite": "^8.2.2",
-    "vitest": "^4.1.11"
+    "vite": "^8.4.4",
+    "vitest": "^4.1.12"
   },
   "description": "Advantage — a generic insurance platform for quoting, buying and managing cover."
 }
