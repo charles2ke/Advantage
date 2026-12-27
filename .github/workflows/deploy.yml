@@ -16,6 +16,10 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pages: read
     outputs:
       build_type: ${{ steps.source.outputs.build_type }}
     steps:
