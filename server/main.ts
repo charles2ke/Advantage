@@ -14,10 +14,11 @@ import { fileStore } from './store'
 async function main(): Promise<void> {
   const apiToken = process.env.ADVANTAGE_API_TOKEN ?? ''
   if (apiToken.length < MIN_API_TOKEN_LENGTH) {
-    console.error(
-      `Set ADVANTAGE_API_TOKEN to a random secret of at least ${MIN_API_TOKEN_LENGTH} characters, ` +
-        'for example with: openssl rand -hex 32',
-    )
+    console.error(JSON.stringify({
+      level: 'error',
+      event: 'configuration_error',
+      message: `Set ADVANTAGE_API_TOKEN to a random secret of at least ${MIN_API_TOKEN_LENGTH} characters, for example with: openssl rand -hex 32`,
+    }))
     process.exit(1)
   }
   const dataFile = resolve(process.env.ADVANTAGE_DATA_FILE ?? 'data/advantage.json')
@@ -35,7 +36,7 @@ async function main(): Promise<void> {
   })
 
   server.listen(port, host, () => {
-    console.log(`Advantage API listening on http://${host}:${port} (data in ${dataFile})`)
+    console.log(JSON.stringify({ level: 'info', event: 'api_started', host, port }))
   })
 
   const shutdown = () => {
@@ -50,6 +51,13 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : error)
+  console.error(
+    JSON.stringify({
+      level: 'error',
+      event: 'startup_failed',
+      errorType: error instanceof Error ? error.name : 'unknown',
+      message: error instanceof Error ? error.message : 'Unknown startup error',
+    }),
+  )
   process.exit(1)
 })

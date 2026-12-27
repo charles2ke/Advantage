@@ -12,7 +12,11 @@
     "start:server": "node dist-server/main.js",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "typecheck": "tsc -b",
     "test:watch": "vitest"
+  },
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0 || >=26"
   },
   "dependencies": {
     "react": "19.3.1",

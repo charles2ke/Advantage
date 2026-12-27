@@ -412,16 +412,7 @@ Any other static host works too: build the app and serve the contents of `dist/`
 
 ## Contributing
 
-Issues and pull requests are welcome. Before opening a pull request:
-
-```bash
-npm run lint
-npm test
-npm run build
-```
-
-Keep business logic in `src/domain` pure, route state changes through `src/state/appReducer.ts`,
-and add tests alongside the existing suites in `tests/`.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development, verification and release instructions.
 
 ## Security
 
@@ -449,6 +440,25 @@ unsaved changes before locking. Know the limits:
 
 Use **Clear all data** in the admin portal, or delete the account, on a shared device. To report a
 vulnerability, see [SECURITY.md](SECURITY.md).
+
+## Production readiness and limits
+
+This repository is a demonstration application, not an insurance service. The browser app is a
+static single-user application; it has no server-side customer accounts, deployment environments,
+or server secrets. Browser storage is device-local and is not a substitute for an operational
+customer-data platform.
+
+| Checklist area | Status and scope |
+| --- | --- |
+| Dependencies and known vulnerabilities | Exact direct versions and a committed lockfile; CI audits on every PR and main push; Dependabot checks npm and Actions weekly. |
+| CI and test coverage | PR CI runs lint, type checking, unit/component tests, both builds and Chromium end-to-end tests. Tests cover core quote, policy, claim, persistence, encryption, integration and API paths. |
+| Secrets | The static app uses no secrets. The optional API token must be supplied through the deployment environment; never put it in browser code or a committed file. |
+| Security | API routes have token authentication, input and body validation, rate limits, timeouts and security headers. Follow the private vulnerability reporting instructions in `SECURITY.md`. |
+| Configuration | API environment variables and defaults are documented above. Separate staging/production API infrastructure and secret stores are operator responsibilities; the static demo has no environment-specific backend configuration. |
+| Observability | The optional API emits structured request/error logs and has a liveness endpoint. External metrics and error tracking are N/A because this repository does not operate a hosted API or collect telemetry. |
+| Release process | Releases use versioned package metadata, `CHANGELOG.md` and annotated `v`-prefixed GitHub releases as described in `CONTRIBUTING.md`. |
+| Performance and reliability | The API has request timeouts, rate limits, atomic file replacement and graceful shutdown. A production load target or managed deployment is N/A for this demonstration; operators must load-test their own deployment. |
+| Production insurance operations | N/A: no real policies are issued, no payment or claims service is connected, and the platform is not approved for real customer data or insurance decisions. |
 
 ## License
 

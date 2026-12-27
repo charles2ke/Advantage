@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApiServer, rateLimitKey, type ApiOptions } from '../server/app'
 import { fileStore, memoryStore, type StateStore } from '../server/store'
 import { defaultSettings } from '../src/domain/settings'
@@ -70,12 +70,26 @@ describe('API server', () => {
 
   it('answers public routes without a token and sets security headers', async () => {
     const api = await start()
-    const health = await api.raw('/api/health')
-    expect(health.status).toBe(200)
-    expect(await health.json()).toEqual({ status: 'ok' })
-    expect(health.headers.get('x-content-type-options')).toBe('nosniff')
-    expect(health.headers.get('cache-control')).toBe('no-store')
-    expect(health.headers.get('content-security-policy')).toContain("default-src 'none'")
+    const requestLog = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      const health = await api.raw('/api/health')
+      expect(health.status).toBe(200)
+      expect(await health.json()).toEqual({ status: 'ok' })
+      expect(health.headers.get('x-request-id')).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+      )
+      expect(health.headers.get('x-content-type-options')).toBe('nosniff')
+      expect(health.headers.get('cache-control')).toBe('no-store')
+      expect(health.headers.get('content-security-policy')).toContain("default-src 'none'")
+      expect(JSON.parse(requestLog.mock.calls[0][0])).toMatchObject({
+        event: 'http_request',
+        method: 'GET',
+        route: '^\\/api\\/health$',
+        statusCode: 200,
+      })
+    } finally {
+      requestLog.mockRestore()
+    }
 
     const products = await (await api.raw('/api/products')).json()
     expect(products.products.map((product: { id: string }) => product.id)).toEqual(
