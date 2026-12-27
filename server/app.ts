@@ -1,5 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { constants as osConstants } from 'node:os'
 import { matchesClaimFilter, validateClaimInput, type ClaimFilter } from '../src/domain/claims'
 import {
   countPoliciesInForce,
@@ -36,6 +37,27 @@ export interface ApiOptions {
 export const MIN_API_TOKEN_LENGTH = 32
 const DEFAULT_RATE_LIMIT = { windowMs: 60_000, max: 120 }
 const DEFAULT_MAX_BODY_BYTES = 64 * 1024
+
+function errorDiagnostics(error: unknown) {
+  if (!(error instanceof Error)) {
+    return { errorType: 'unknown' }
+  }
+  const errorType = ['Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError', 'URIError', 'EvalError'].includes(
+    error.name,
+  )
+    ? error.name
+    : 'Error'
+  const code = (error as NodeJS.ErrnoException).code
+  const location = error.stack
+    ?.split('\n')
+    .map((line) => line.match(/(?:^|\/)(server\/(?:app|store)\.ts|dist-server\/main\.js):(\d{1,9}):(\d{1,9})(?:\)|$)/))
+    .find((match) => match !== null)
+  return {
+    errorType,
+    ...(typeof code === 'string' && Object.hasOwn(osConstants.errno, code) ? { errorCode: code } : {}),
+    ...(location ? { errorLocation: `${location[1]}:${location[2]}:${location[3]}` } : {}),
+  }
+}
 
 /** Answered as JSON with a status code; thrown to end a request early. */
 class HttpError extends Error {
@@ -250,7 +272,7 @@ export async function createApi(options: ApiOptions) {
         JSON.stringify({
           level: 'error',
           event: 'state_save_failed',
-          errorType: error instanceof Error ? error.name : 'unknown',
+          ...errorDiagnostics(error),
         }),
       )
       throw new HttpError(503, ['The change could not be saved. Try again later.'])
@@ -590,6 +612,7 @@ export async function createApi(options: ApiOptions) {
     const origin = request.headers.origin
     if (origin && allowedOrigins.has(origin)) {
       headers['Access-Control-Allow-Origin'] = origin
+      headers['Access-Control-Expose-Headers'] = 'X-Request-Id'
       headers.Vary = 'Origin'
     }
     try {
@@ -650,7 +673,7 @@ export async function createApi(options: ApiOptions) {
           level: 'error',
           event: 'request_failed',
           requestId,
-          errorType: error instanceof Error ? error.name : 'unknown',
+          ...errorDiagnostics(error),
         }),
       )
       send(response, 500, { errors: ['Something went wrong. Try again later.'] }, headers)

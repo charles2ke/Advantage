@@ -296,8 +296,17 @@ describe('API server', () => {
     expect(allowed.headers.get('access-control-allow-origin')).toBe('https://charles2ke.github.io')
     expect(allowed.headers.get('access-control-allow-headers')).toContain('Authorization')
 
+    const response = await api.raw('/api/health', { headers: { Origin: 'https://charles2ke.github.io' } })
+    expect(response.headers.get('x-request-id')).toBeTruthy()
+    expect(response.headers.get('access-control-expose-headers')).toBe('X-Request-Id')
+
+    const error = await api.raw('/api/missing', { headers: { Origin: 'https://charles2ke.github.io' } })
+    expect(error.status).toBe(404)
+    expect(error.headers.get('access-control-expose-headers')).toBe('X-Request-Id')
+
     const other = await api.raw('/api/health', { headers: { Origin: 'https://evil.example' } })
     expect(other.headers.get('access-control-allow-origin')).toBeNull()
+    expect(other.headers.get('access-control-expose-headers')).toBeNull()
   })
 
   it('hands out unique references to concurrent requests', async () => {
@@ -315,18 +324,44 @@ describe('API server', () => {
     const failing: StateStore = {
       load: async () => emptyState,
       save: async () => {
-        throw new Error('disk full')
+        throw Object.assign(new Error('disk full, private data'), { code: 'ENOSPC' })
       },
     }
-    const original = console.error
-    console.error = () => {}
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       const api = await start({ store: failing })
       const response = await api.call('/api/quotes', post(quoteRequest))
       expect(response.status).toBe(503)
+      expect(JSON.parse(errors.mock.calls[0][0])).toMatchObject({
+        event: 'state_save_failed',
+        errorType: 'Error',
+        errorCode: 'ENOSPC',
+      })
+      expect(errors.mock.calls[0][0]).not.toContain('private data')
       expect((await (await api.call('/api/quotes')).json()).quotes).toEqual([])
     } finally {
-      console.error = original
+      errors.mockRestore()
+    }
+  })
+
+  it('logs safe diagnostics for unexpected request failures', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const api = await start({
+        newId: () => {
+          throw Object.assign(new Error('private data'), { code: 'private code' })
+        },
+      })
+      const response = await api.call('/api/quotes', post(quoteRequest))
+      expect(response.status).toBe(500)
+      const log = JSON.parse(errors.mock.calls[0][0])
+      expect(log).toMatchObject({ event: 'request_failed', requestId: response.headers.get('x-request-id'), errorType: 'Error' })
+      expect(log.errorLocation).toMatch(/^server\/app\.ts:\d+:\d+$/)
+      expect(log.errorCode).toBeUndefined()
+      expect(errors.mock.calls[0][0]).not.toContain('private')
+      expect(await response.json()).toEqual({ errors: ['Something went wrong. Try again later.'] })
+    } finally {
+      errors.mockRestore()
     }
   })
 })
