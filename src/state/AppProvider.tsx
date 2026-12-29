@@ -3,6 +3,15 @@ import { AccountContext, type AccountContextValue } from './AccountContext'
 import { AppContext } from './AppContext'
 import { appReducer } from './appReducer'
 import {
+  clearEvidence,
+  encryptAllEvidence,
+  isEvidenceSupported,
+  keepOnlyEvidence,
+  readEvidence,
+  saveEvidence,
+} from './evidence'
+import { EvidenceContext, type EvidenceContextValue } from './EvidenceContext'
+import {
   browserStorage,
   emptyState,
   loadState,
@@ -15,12 +24,15 @@ import {
 import {
   ACCOUNT_KEY,
   addPasskey as addPasskeyToAccount,
+  changePassword as changeAccountPassword,
   createAccount as createAccountKeys,
   decryptState,
   encryptState,
+  issueRecoveryKey,
   loadAccount,
   unlockWithPasskey as unlockWithPasskeyKey,
   unlockWithPassword as unlockWithPasswordKey,
+  unlockWithRecoveryKey,
   VAULT_KEY,
   VaultError,
   type Account,
@@ -57,6 +69,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // The data key only ever lives in memory, and only while the account is unlocked.
   const dataKey = useRef<CryptoKey | null>(null)
   const [unlocked, setUnlocked] = useState(false)
+  // Shown once after it is issued and never stored.
+  const [newRecoveryKey, setNewRecoveryKey] = useState<string | null>(null)
   const status = account ? (unlocked ? 'unlocked' : 'locked') : 'open'
 
   // State read from storage after another tab saved it does not need saving again.
@@ -120,6 +134,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     lifecycle.current += 1
     dataKey.current = null
     setUnlocked(false)
+    setNewRecoveryKey(null)
     setSaveFailed(false)
     replaceState(emptyState)
   }, [replaceState])
@@ -159,6 +174,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           accountRef.current = null
           dataKey.current = null
           setUnlocked(false)
+          setNewRecoveryKey(null)
           setAccount(null)
         }
         replaceState(loadState())
@@ -210,8 +226,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
       dataKey.current = key
       replaceState(next)
       setUnlocked(true)
+      // Finishes the job if encrypting the files was interrupted when the account was created.
+      if (isEvidenceSupported()) {
+        encryptAllEvidence(key).catch(() => undefined)
+      }
     },
     [replaceState],
+  )
+
+  /** Saves a change to the unlocked account, unless another tab changed the account meanwhile. */
+  const updateAccount = useCallback(
+    (key: CryptoKey, expected: Account, change: (stored: Account) => Account) => {
+      const stored = loadAccount(browserStorage())
+      if (dataKey.current !== key || !stored || !sameAccount(stored, expected)) {
+        throw new VaultError('The account changed in another tab. Nothing was changed here.')
+      }
+      const updated = change(stored)
+      writeAccount(updated)
+      accountRef.current = updated
+      setAccount(updated)
+    },
+    [],
   )
 
   const accountValue = useMemo<AccountContextValue>(
@@ -268,7 +303,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         accountRef.current = created.account
         setAccount(created.account)
         setUnlocked(true)
+        setNewRecoveryKey(created.recoveryKey)
         setSaveFailed(false)
+        if (!isEvidenceSupported()) {
+          return true
+        }
+        return encryptAllEvidence(created.dataKey).then(
+          () => true,
+          () => false,
+        )
       },
       async unlockWithPassword(password) {
         if (!account) {
@@ -301,25 +344,72 @@ export function AppProvider({ children }: { children: ReactNode }) {
         })
         // The passkey prompt can stay open for a while; another tab may have locked, deleted or
         // replaced the account meanwhile, and its record must not be overwritten with this one.
-        const stored = loadAccount(browserStorage())
-        if (dataKey.current !== key || !stored || stored.createdAt !== account.createdAt) {
-          throw new VaultError('The account changed in another tab. The passkey was not added.')
-        }
         const added = updated.passkeys[updated.passkeys.length - 1]
-        const merged = { ...stored, passkeys: [...stored.passkeys, added] }
-        writeAccount(merged)
-        setAccount(merged)
+        updateAccount(key, account, (stored) => ({
+          ...stored,
+          passkeys: [...stored.passkeys, added],
+        }))
       },
       removePasskey(id) {
-        if (!account) {
+        const key = dataKey.current
+        if (!account || !key) {
           return
         }
-        const updated = {
-          ...account,
-          passkeys: account.passkeys.filter((passkey) => passkey.id !== id),
+        updateAccount(key, account, (stored) => ({
+          ...stored,
+          passkeys: stored.passkeys.filter((passkey) => passkey.id !== id),
+        }))
+      },
+      async changePassword(current, next) {
+        const key = dataKey.current
+        if (!account || !key) {
+          throw new VaultError('Unlock the account before changing its password.')
         }
+        if (!(await unlockWithPasswordKey(account, current))) {
+          return false
+        }
+        const { password } = await changeAccountPassword(account, key, next)
+        updateAccount(key, account, (stored) => ({ ...stored, password }))
+        return true
+      },
+      async renewRecoveryKey() {
+        const key = dataKey.current
+        if (!account || !key) {
+          throw new VaultError('Unlock the account before making a recovery key.')
+        }
+        const issued = await issueRecoveryKey(account, key)
+        updateAccount(key, account, (stored) => ({ ...stored, recovery: issued.account.recovery }))
+        setNewRecoveryKey(issued.recoveryKey)
+      },
+      async recoverAccount(recoveryKey, password) {
+        if (!account) {
+          return false
+        }
+        const generation = lifecycle.current
+        const key = await unlockWithRecoveryKey(account, recoveryKey)
+        if (!key) {
+          return false
+        }
+        // The recovery key works once: using it sets a new password and replaces the key.
+        const changed = await changeAccountPassword(account, key, password)
+        const issued = await issueRecoveryKey(changed, key)
+        // Checked first, so that the old password is only replaced when the data can be read.
+        await readVault(key)
+        const stored = loadAccount(browserStorage())
+        if (lifecycle.current !== generation || !stored || !sameAccount(stored, account)) {
+          throw new VaultError('The account changed while unlocking. Try again.')
+        }
+        const updated = { ...issued.account, passkeys: stored.passkeys }
         writeAccount(updated)
+        accountRef.current = updated
         setAccount(updated)
+        await unlockWith(key, updated, generation)
+        setNewRecoveryKey(issued.recoveryKey)
+        return true
+      },
+      newRecoveryKey,
+      acknowledgeRecoveryKey() {
+        setNewRecoveryKey(null)
       },
       lock,
       discardAndLock,
@@ -332,18 +422,39 @@ export function AppProvider({ children }: { children: ReactNode }) {
         storage?.removeItem(ACCOUNT_KEY)
         setAccount(null)
         setUnlocked(false)
+        setNewRecoveryKey(null)
         setSaveFailed(false)
+        clearEvidence().catch(() => undefined)
         replaceState(emptyState)
       },
     }),
-    [account, discardAndLock, lock, replaceState, status, unlockWith],
+    [account, discardAndLock, lock, newRecoveryKey, replaceState, status, unlockWith, updateAccount],
   )
 
   const value = useMemo(() => ({ state, dispatch, saveFailed }), [state, saveFailed])
 
+  const evidenceValue = useMemo<EvidenceContextValue>(
+    () => ({
+      save: (_claimId, { id }, file) =>
+        id
+          ? saveEvidence(id, file, dataKey.current)
+          : Promise.reject(new Error('This file has no identifier.')),
+      read: async (_claimId, { id, type }) =>
+        id && isEvidenceSupported() ? readEvidence(id, type, dataKey.current) : null,
+      keepOnly: async (ids) => {
+        if (isEvidenceSupported()) {
+          await keepOnlyEvidence(ids)
+        }
+      },
+    }),
+    [],
+  )
+
   return (
     <AccountContext.Provider value={accountValue}>
-      <AppContext.Provider value={value}>{children}</AppContext.Provider>
+      <AppContext.Provider value={value}>
+        <EvidenceContext.Provider value={evidenceValue}>{children}</EvidenceContext.Provider>
+      </AppContext.Provider>
     </AccountContext.Provider>
   )
 }

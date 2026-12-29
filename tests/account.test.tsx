@@ -33,6 +33,8 @@ vi.mock('../src/state/vault', async (importOriginal) => {
       await hooks.whileDeriving?.()
       return created
     },
+    changePassword: (...args: Parameters<typeof vault.changePassword>) =>
+      vault.changePassword(args[0], args[1], args[2], 1000),
     encryptState: async (...args: Parameters<typeof vault.encryptState>) => {
       const sealed = await vault.encryptState(...args)
       await hooks.whileEncrypting?.()
@@ -388,6 +390,64 @@ describe('Account and encryption', () => {
     } finally {
       hooks.whileDeriving = undefined
     }
+  })
+
+  it('changes the password, after which the old one no longer unlocks', async () => {
+    seedPolicy()
+    const user = userEvent.setup()
+    await createAccount(user)
+    const change = async (current: string) => {
+      await user.clear(screen.getByLabelText('Current password'))
+      await user.type(screen.getByLabelText('Current password'), current)
+      await user.clear(screen.getByLabelText('New password'))
+      await user.type(screen.getByLabelText('New password'), 'a different password')
+      await user.clear(screen.getByLabelText('Confirm new password'))
+      await user.type(screen.getByLabelText('Confirm new password'), 'a different password')
+      await user.click(screen.getByRole('button', { name: 'Change password' }))
+    }
+    await change('not the password')
+    expect(await screen.findByText('The current password is not right.')).toBeInTheDocument()
+    await change(PASSWORD)
+    expect(await screen.findByText(/Password changed/)).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Lock now' }))
+    await user.type(await screen.findByLabelText('Password'), PASSWORD)
+    await user.click(screen.getByRole('button', { name: 'Unlock' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('That password is not right')
+    await user.clear(screen.getByLabelText('Password'))
+    await user.type(screen.getByLabelText('Password'), 'a different password')
+    await user.click(screen.getByRole('button', { name: 'Unlock' }))
+    await user.click(await screen.findByRole('link', { name: /policies/i }))
+    expect(screen.getByText('ADV-AUTO-000001')).toBeInTheDocument()
+  })
+
+  it('sets a new password with the recovery key, which then works no more', async () => {
+    seedPolicy()
+    const user = userEvent.setup()
+    await createAccount(user)
+    const recoveryKey = document.querySelector('.recovery-key')!.textContent!
+    expect(localStorage.getItem(ACCOUNT_KEY)).not.toContain(recoveryKey)
+    await user.click(screen.getByRole('button', { name: 'I have kept my recovery key' }))
+    expect(screen.queryByText(recoveryKey)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Lock now' }))
+
+    const recover = async (key: string) => {
+      await user.click(await screen.findByRole('button', { name: 'Use my recovery key' }))
+      await user.type(screen.getByLabelText('Recovery key'), key)
+      await user.type(screen.getByLabelText('New password'), 'a different password')
+      await user.type(screen.getByLabelText('Confirm new password'), 'a different password')
+      await user.click(screen.getByRole('button', { name: 'Set the new password' }))
+    }
+    await recover(recoveryKey)
+    await screen.findByRole('heading', { name: 'Keep your recovery key' })
+    expect(document.querySelector('.recovery-key')!.textContent).not.toBe(recoveryKey)
+    await user.click(screen.getByRole('link', { name: /policies/i }))
+    expect(screen.getByText('ADV-AUTO-000001')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('link', { name: 'Account' }))
+    await user.click(screen.getByRole('button', { name: 'Lock now' }))
+    await recover(recoveryKey)
+    expect(await screen.findByRole('alert')).toHaveTextContent('already been used or replaced')
   })
 
   it('says when passkeys are not available in this browser', async () => {

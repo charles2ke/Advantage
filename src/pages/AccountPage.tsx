@@ -5,7 +5,12 @@ import { formatDate } from '../domain/format'
 import { useAccount } from '../state/AccountContext'
 import { useApp } from '../state/AppContext'
 import { savedApplicant } from '../state/selectors'
-import { isPasskeySupported, MIN_PASSWORD_LENGTH, passwordProblems } from '../state/vault'
+import {
+  isPasskeySupported,
+  MIN_PASSWORD_LENGTH,
+  newPasswordProblems,
+  passwordProblems,
+} from '../state/vault'
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : 'Something went wrong. Try again.'
@@ -14,7 +19,7 @@ function message(error: unknown): string {
 /** Create an account to encrypt the data, then manage passkeys, locking and deletion. */
 export function AccountPage() {
   const { status } = useAccount()
-  const [created, setCreated] = useState(false)
+  const [created, setCreated] = useState<{ filesEncrypted: boolean } | null>(null)
 
   return (
     <section className="page account">
@@ -28,13 +33,13 @@ export function AccountPage() {
       {status === 'unlocked' ? (
         <AccountDetails created={created} />
       ) : (
-        <CreateAccount onCreated={() => setCreated(true)} />
+        <CreateAccount onCreated={(filesEncrypted) => setCreated({ filesEncrypted })} />
       )}
     </section>
   )
 }
 
-function CreateAccount({ onCreated }: { onCreated: () => void }) {
+function CreateAccount({ onCreated }: { onCreated: (filesEncrypted: boolean) => void }) {
   const { state } = useApp()
   const { createAccount } = useAccount()
   const [name, setName] = useState(() => savedApplicant(state)?.fullName ?? '')
@@ -52,8 +57,7 @@ function CreateAccount({ onCreated }: { onCreated: () => void }) {
     }
     setBusy(true)
     try {
-      await createAccount(name, password)
-      onCreated()
+      onCreated(await createAccount(name, password))
     } catch (error) {
       setErrors([message(error)])
       setBusy(false)
@@ -65,9 +69,9 @@ function CreateAccount({ onCreated }: { onCreated: () => void }) {
       <h2>Create an account</h2>
       <p className="field__help">
         Your data is stored in this browser without encryption until you create an account. The
-        account is kept in this browser only: there is no server, so nobody can reset a forgotten
-        password. If you forget it and have no passkey, the data cannot be recovered, so keep a
-        backup.
+        account is kept in this browser only, so nobody can reset a forgotten password for you. You
+        get a recovery key to set a new one. If you lose the password, the recovery key and every
+        passkey, the data cannot be recovered, so keep a backup.
       </p>
       <ErrorSummary title="The account could not be created" errors={errors} />
       <div className="field">
@@ -112,8 +116,162 @@ function CreateAccount({ onCreated }: { onCreated: () => void }) {
   )
 }
 
-function AccountDetails({ created }: { created: boolean }) {
-  const { account, addPasskey, removePasskey, lock, discardAndLock, deleteAccount } = useAccount()
+/** Shows a recovery key that was just issued, until the customer says it has been kept. */
+function NewRecoveryKey() {
+  const { newRecoveryKey, acknowledgeRecoveryKey } = useAccount()
+  if (!newRecoveryKey) {
+    return null
+  }
+  return (
+    <section className="card section" aria-labelledby="newRecoveryKey">
+      <h2 id="newRecoveryKey">Keep your recovery key</h2>
+      <p>
+        <code className="recovery-key">{newRecoveryKey}</code>
+      </p>
+      <p>
+        Write this key down or keep it in a password manager, away from this device. It sets a new
+        password if you forget yours, it works once, and it is not shown again.
+      </p>
+      <button type="button" className="button" onClick={acknowledgeRecoveryKey}>
+        I have kept my recovery key
+      </button>
+    </section>
+  )
+}
+
+function ChangePassword() {
+  const { account, changePassword } = useAccount()
+  const [current, setCurrent] = useState('')
+  const [next, setNext] = useState('')
+  const [confirmation, setConfirmation] = useState('')
+  const [errors, setErrors] = useState<string[]>([])
+  const [changed, setChanged] = useState(false)
+  const [busy, setBusy] = useState(false)
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    setChanged(false)
+    const problems = newPasswordProblems(next, confirmation)
+    setErrors(problems)
+    if (problems.length > 0) {
+      return
+    }
+    setBusy(true)
+    try {
+      if (await changePassword(current, next)) {
+        setChanged(true)
+        setCurrent('')
+        setNext('')
+        setConfirmation('')
+      } else {
+        setErrors(['The current password is not right.'])
+      }
+    } catch (error) {
+      setErrors([message(error)])
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form className="card section" onSubmit={(event) => void submit(event)} noValidate>
+      <h2>Change password</h2>
+      <p className="field__help">
+        The old password stops working straight away. Passkeys and the recovery key keep working,
+        and other open tabs are locked.
+      </p>
+      <ErrorSummary title="The password could not be changed" errors={errors} />
+      {changed && (
+        <div className="alert alert--success" role="status">
+          Password changed. Use the new one the next time you unlock your data.
+        </div>
+      )}
+      <input type="text" hidden readOnly autoComplete="username" value={account?.name ?? ''} />
+      <div className="field">
+        <label htmlFor="currentPassword">Current password</label>
+        <input
+          id="currentPassword"
+          type="password"
+          autoComplete="current-password"
+          value={current}
+          onChange={(event) => setCurrent(event.target.value)}
+        />
+      </div>
+      <div className="field">
+        <label htmlFor="newPassword">New password</label>
+        <input
+          id="newPassword"
+          type="password"
+          autoComplete="new-password"
+          value={next}
+          onChange={(event) => setNext(event.target.value)}
+          aria-describedby="newPasswordHelp"
+        />
+        <span className="field__help" id="newPasswordHelp">
+          At least {MIN_PASSWORD_LENGTH} characters.
+        </span>
+      </div>
+      <div className="field">
+        <label htmlFor="newPasswordConfirm">Confirm new password</label>
+        <input
+          id="newPasswordConfirm"
+          type="password"
+          autoComplete="new-password"
+          value={confirmation}
+          onChange={(event) => setConfirmation(event.target.value)}
+        />
+      </div>
+      <button type="submit" className="button" disabled={busy}>
+        {busy ? 'Changing password…' : 'Change password'}
+      </button>
+    </form>
+  )
+}
+
+function RecoveryKey() {
+  const { account, renewRecoveryKey } = useAccount()
+  const [error, setError] = useState<string | null>(null)
+  const recovery = account?.recovery
+
+  async function renew() {
+    setError(null)
+    try {
+      await renewRecoveryKey()
+    } catch (caught) {
+      setError(message(caught))
+    }
+  }
+
+  return (
+    <section className="card section">
+      <h2>Recovery key</h2>
+      <p className="field__help">
+        {recovery
+          ? `A recovery key was issued on ${formatDate(recovery.createdAt)}. If you have lost it, make a new one. The old one then stops working.`
+          : 'This account has no recovery key. Make one so that you can set a new password if you forget yours.'}
+      </p>
+      {error && (
+        <div className="alert alert--error" role="alert">
+          {error}
+        </div>
+      )}
+      <button type="button" className="button button--secondary" onClick={() => void renew()}>
+        {recovery ? 'Replace the recovery key' : 'Make a recovery key'}
+      </button>
+    </section>
+  )
+}
+
+function AccountDetails({ created }: { created: { filesEncrypted: boolean } | null }) {
+  const {
+    account,
+    addPasskey,
+    removePasskey,
+    lock,
+    discardAndLock,
+    deleteAccount,
+    newRecoveryKey,
+  } = useAccount()
   const [passkeyError, setPasskeyError] = useState<string | null>(null)
   const [passkeyNotice, setPasskeyNotice] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
@@ -163,8 +321,15 @@ function AccountDetails({ created }: { created: boolean }) {
           Account created. Your data is now encrypted in this browser.
         </div>
       )}
+      {created && !created.filesEncrypted && (
+        <div className="alert alert--error" role="alert">
+          Files added to your claims could not be encrypted yet. This is tried again each time you
+          unlock your data.
+        </div>
+      )}
+      <NewRecoveryKey />
 
-      <section className="card">
+      <section className="card section">
         <h2>{account.name}</h2>
         <p className="field__help">
           Account created on {formatDate(account.createdAt)}. Everything is encrypted with
@@ -242,6 +407,9 @@ function AccountDetails({ created }: { created: boolean }) {
           <p className="field__help">This browser does not support passkeys.</p>
         )}
       </section>
+
+      <ChangePassword />
+      {!newRecoveryKey && <RecoveryKey />}
 
       <section className="card section">
         <h2>Delete account</h2>

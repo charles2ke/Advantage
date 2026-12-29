@@ -1,15 +1,21 @@
 import { useState, type FormEvent } from 'react'
 import { ConfirmPanel } from '../components/ConfirmPanel'
+import { navigate } from '../router'
 import { useAccount } from '../state/AccountContext'
-import { isPasskeySupported } from '../state/vault'
+import { isPasskeySupported, MIN_PASSWORD_LENGTH, newPasswordProblems } from '../state/vault'
 
 /** Shown instead of every page while the account's data is encrypted. */
 export function UnlockPage() {
-  const { account, unlockWithPassword, unlockWithPasskey, deleteAccount } = useAccount()
+  const { account, unlockWithPassword, unlockWithPasskey, recoverAccount, deleteAccount } =
+    useAccount()
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [startingAgain, setStartingAgain] = useState(false)
+  const [recovering, setRecovering] = useState(false)
+  const [recoveryKey, setRecoveryKey] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmation, setConfirmation] = useState('')
 
   if (!account) {
     return null
@@ -38,6 +44,22 @@ export function UnlockPage() {
     )
   }
 
+  function recover(event: FormEvent) {
+    event.preventDefault()
+    void attempt(async () => {
+      const [problem] = newPasswordProblems(newPassword, confirmation)
+      if (problem) {
+        return problem
+      }
+      if (await recoverAccount(recoveryKey, newPassword)) {
+        // The account page shows the recovery key that replaces the used one.
+        navigate('/account')
+        return null
+      }
+      return 'That recovery key is not right, or it has already been used or replaced.'
+    })
+  }
+
   const canUsePasskey = account.passkeys.length > 0 && isPasskeySupported()
 
   return (
@@ -50,12 +72,12 @@ export function UnlockPage() {
         </p>
       </header>
 
+      {error && (
+        <div className="alert alert--error" role="alert">
+          {error}
+        </div>
+      )}
       <form className="card" onSubmit={submit} noValidate>
-        {error && (
-          <div className="alert alert--error" role="alert">
-            {error}
-          </div>
-        )}
         <input type="text" hidden readOnly autoComplete="username" value={account.name} />
         <div className="field">
           <label htmlFor="unlockPassword">Password</label>
@@ -91,9 +113,71 @@ export function UnlockPage() {
 
       <section className="card section">
         <h2>Forgotten your password?</h2>
+        {account.recovery ? (
+          <>
+            <p className="field__help">
+              Set a new password with the recovery key you were given when you created the account.
+            </p>
+            {recovering ? (
+              <form onSubmit={recover} noValidate aria-label="Set a new password">
+                <div className="field">
+                  <label htmlFor="recoveryKey">Recovery key</label>
+                  <input
+                    id="recoveryKey"
+                    type="text"
+                    autoComplete="off"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                    value={recoveryKey}
+                    onChange={(event) => setRecoveryKey(event.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="recoveryPassword">New password</label>
+                  <input
+                    id="recoveryPassword"
+                    type="password"
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(event) => setNewPassword(event.target.value)}
+                    aria-describedby="recoveryPasswordHelp"
+                  />
+                  <span className="field__help" id="recoveryPasswordHelp">
+                    At least {MIN_PASSWORD_LENGTH} characters.
+                  </span>
+                </div>
+                <div className="field">
+                  <label htmlFor="recoveryPasswordConfirm">Confirm new password</label>
+                  <input
+                    id="recoveryPasswordConfirm"
+                    type="password"
+                    autoComplete="new-password"
+                    value={confirmation}
+                    onChange={(event) => setConfirmation(event.target.value)}
+                  />
+                </div>
+                <button type="submit" className="button" disabled={busy}>
+                  {busy ? 'Checking…' : 'Set the new password'}
+                </button>
+              </form>
+            ) : (
+              <button
+                type="button"
+                className="button button--secondary"
+                onClick={() => setRecovering(true)}
+              >
+                Use my recovery key
+              </button>
+            )}
+          </>
+        ) : (
+          <p className="field__help">
+            This account has no recovery key, so a forgotten password cannot be reset.
+          </p>
+        )}
         <p className="field__help">
-          There is no server, so the password cannot be reset. Without it or a passkey the data
-          cannot be decrypted, but you can delete the account and start again.
+          Without the password, a recovery key or a passkey the data cannot be decrypted, but you
+          can delete the account and start again.
         </p>
         {startingAgain ? (
           <ConfirmPanel
