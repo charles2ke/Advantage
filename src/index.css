@@ -178,12 +178,6 @@ main:focus {
   font-size: 1rem;
 }
 
-.brand__tag {
-  font-weight: 400;
-  font-size: 0.8rem;
-  color: var(--muted);
-}
-
 .nav {
   display: flex;
   gap: 0.25rem;
@@ -960,6 +954,10 @@ legend {
   margin-bottom: 2.5rem;
 }
 
+.button-row + .section {
+  margin-top: 2rem;
+}
+
 .section__title {
   display: flex;
   justify-content: space-between;
@@ -1154,10 +1152,6 @@ legend {
   .site-header__inner {
     gap: 0.5rem 0.75rem;
     padding: 0.6rem 0 0.5rem;
-  }
-
-  .brand__tag {
-    display: none;
   }
 
   .theme-toggle {

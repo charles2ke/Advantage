@@ -95,7 +95,7 @@ async function send(
   const timer = setTimeout(() => controller.abort(), file ? FILE_TIMEOUT_MS : TIMEOUT_MS)
   let response: Response
   try {
-    response = await fetch(`${server.url}/api${path}`, {
+    const answer = await fetch(`${server.url}/api${path}`, {
       method,
       headers: {
         ...(server.token ? { Authorization: ['Bearer', server.token].join(' ') } : {}),
@@ -104,6 +104,10 @@ async function send(
       body: file ?? (json === undefined ? undefined : JSON.stringify(json)),
       signal: controller.signal,
     })
+    // Read to the end here, so that the time limit covers all of it and the connection is freed
+    // even when the answer itself is not needed.
+    const body = await answer.arrayBuffer()
+    response = new Response(body.byteLength > 0 ? body : null, answer)
   } catch {
     throw new RemoteError(0, 'The server could not be reached. Check the connection and its address.')
   } finally {

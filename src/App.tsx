@@ -165,7 +165,7 @@ export function App() {
             </span>
             <span>
               {state.settings.brandName}
-              <span className="brand__tag"> — your one stop insurance platform</span>
+              <span className="visually-hidden"> — your one stop insurance platform</span>
             </span>
           </a>
           {!locked && (

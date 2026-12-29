@@ -1,5 +1,6 @@
 /// <reference types="vitest/config" />
-import { createReadStream, readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { createReadStream, readdirSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
@@ -89,11 +90,58 @@ function ocrAssetsPlugin(): Plugin {
   }
 }
 
+/**
+ * Writes the service worker with the list of files that make up this build. The version comes from
+ * their contents, so a new build replaces the kept files. The large files that read the writing in
+ * photos are left out.
+ */
+function offlinePlugin(): Plugin {
+  let server = false
+  return {
+    name: 'advantage-offline',
+    apply: 'build',
+    enforce: 'post',
+    configResolved(config) {
+      server = Boolean(config.build.ssr)
+    },
+    generateBundle: {
+      order: 'post',
+      handler(_options, bundle) {
+        if (server) {
+          return
+        }
+        const hash = createHash('sha256')
+        const files = ['./']
+        for (const [name, output] of Object.entries(bundle)) {
+          if (name.startsWith('ocr/')) {
+            continue
+          }
+          hash.update(name).update(output.type === 'chunk' ? output.code : output.source)
+          if (name !== 'index.html') {
+            files.push(name)
+          }
+        }
+        for (const name of readdirSync('public')) {
+          hash.update(name).update(readFileSync(`public/${name}`))
+          files.push(name)
+        }
+        this.emitFile({
+          type: 'asset',
+          fileName: 'offline.js',
+          source: readFileSync('src/offline.js', 'utf8')
+            .replace('__VERSION__', hash.digest('hex').slice(0, 16))
+            .replace('__FILES__', JSON.stringify(files)),
+        })
+      },
+    },
+  }
+}
+
 // https://vite.dev/config/
 export default defineConfig({
   // Set BASE_PATH (e.g. /Advantage/) when deploying to a GitHub Pages project site.
   base: process.env.BASE_PATH ?? '/',
-  plugins: [react(), contentSecurityPolicyPlugin(), ocrAssetsPlugin()],
+  plugins: [react(), contentSecurityPolicyPlugin(), ocrAssetsPlugin(), offlinePlugin()],
   test: {
     environment: 'jsdom',
     globals: true,

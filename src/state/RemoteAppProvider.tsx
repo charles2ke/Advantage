@@ -13,7 +13,7 @@ import {
   uploadEvidence,
   type RemoteSession,
 } from './remote'
-import type { AppState } from './storage'
+import { emptyState, type AppState } from './storage'
 
 interface RemoteAppProviderProps {
   session: RemoteSession
@@ -162,8 +162,8 @@ export function RemoteAppProvider({
     [enqueue, report, session, show],
   )
 
-  const appValue = useMemo<AppContextValue | null>(
-    () => (state ? { state, dispatch, saveFailed: false } : null),
+  const appValue = useMemo<AppContextValue>(
+    () => ({ state: state ?? emptyState, dispatch, saveFailed: false }),
     [dispatch, state],
   )
 
@@ -181,7 +181,7 @@ export function RemoteAppProvider({
     [enqueue, session],
   )
 
-  if (!state || !appValue) {
+  if (!state) {
     return (
       <LoadingRecords
         error={loadError}

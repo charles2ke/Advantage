@@ -83,6 +83,17 @@ function coverHint(policy: Policy, claims: Claim[], incidentDate: string): strin
 export function ClaimsPage() {
   const { state, dispatch } = useApp()
   const evidence = useEvidence()
+  /** How many claims are still having their files saved, which leaving the page would lose. */
+  const [keeping, setKeeping] = useState(0)
+
+  useEffect(() => {
+    if (keeping === 0) {
+      return
+    }
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault()
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [keeping])
   const claimablePolicies = state.policies.filter((policy) => policy.status !== 'cancelled')
 
   /** Answers already given to the assistant. */
@@ -244,7 +255,10 @@ export function ClaimsPage() {
     const id = newId()
     dispatch({ type: 'claim/created', id, input, now: now.toISOString() })
     setSubmittedClaimId(id)
-    void keepFiles(id, attachments)
+    if (attachments.length > 0) {
+      setKeeping((count) => count + 1)
+      void keepFiles(id, attachments).finally(() => setKeeping((count) => count - 1))
+    }
     setIncidentDate('')
     setDescription('')
     setAmountClaimed('')
@@ -273,7 +287,12 @@ export function ClaimsPage() {
         ) : (
           <div className="card">
             <ErrorSummary title="We could not submit your claim" errors={errors} />
-            {submittedReference && (
+            {submittedReference && keeping > 0 && (
+              <div className="alert alert--info" role="status">
+                Saving the photos and documents of claim {submittedReference}. Keep this page open.
+              </div>
+            )}
+            {submittedReference && keeping === 0 && (
               <div className="alert alert--success" role="status">
                 <strong>Claim {submittedReference} submitted.</strong>
                 <p>We will be in touch within one working day.</p>

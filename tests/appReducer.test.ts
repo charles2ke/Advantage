@@ -223,6 +223,56 @@ describe('appReducer', () => {
     expect(state.claims).toHaveLength(0)
   })
 
+  it('changes a policy part way through, and refuses a change that is not valid', () => {
+    const before = run(issued)
+    const change = (excess: number): AppAction => ({
+      type: 'policy/adjusted',
+      id: 'e1',
+      policyId: 'p1',
+      change: { excess },
+      now: '2026-02-01T00:00:00.000Z',
+    })
+    const after = appReducer(before, change(150))
+
+    expect(after.policies[0].excess).toBe(150)
+    expect(after.policies[0].endorsements).toHaveLength(1)
+    expect(after.policies[0].endorsements?.[0]).toMatchObject({ id: 'e1', previousTerms: { excess: 75 } })
+    expect(appReducer(before, change(1))).toBe(before)
+    expect(appReducer(before, change(75))).toBe(before)
+  })
+
+  it('records a payment once and keeps the payment method', () => {
+    const monthly = run([
+      issued[0],
+      { type: 'quote/accepted', id: 'p1', quoteId: 'q1', now, frequency: 'monthly' },
+      { type: 'policy/payment-method-set', policyId: 'p1', method: { type: 'card', lastFour: '4242' } },
+    ])
+    const second = monthly.policies[0].billing!.instalments[1]
+    expect(second.paidAt).toBeUndefined()
+    const pay: AppAction = { type: 'payment/made', policyId: 'p1', instalmentId: second.id, now }
+    const paid = appReducer(monthly, pay)
+
+    expect(paid.policies[0].billing!.instalments[1]).toMatchObject({
+      paidAt: now,
+      paidWith: { type: 'card', lastFour: '4242' },
+    })
+    expect(appReducer(paid, pay)).toBe(paid)
+    expect(
+      appReducer(monthly, {
+        type: 'policy/payment-method-set',
+        policyId: 'p1',
+        method: { type: 'card', lastFour: '4242424242424242' },
+      }),
+    ).toBe(monthly)
+  })
+
+  it('remembers dismissed notifications', () => {
+    const dismiss: AppAction = { type: 'notifications/dismissed', ids: ['a', 'b'] }
+    const once = run([dismiss])
+    expect(once.dismissedNotifications).toEqual(expect.arrayContaining(['a', 'b']))
+    expect(appReducer(once, dismiss).dismissedNotifications).toHaveLength(2)
+  })
+
   it('clears everything on reset', () => {
     const state = run([
       { type: 'quote/created', id: 'q1', input: quoteInput, now },
@@ -239,6 +289,31 @@ describe('persistence', () => {
     saveState(state, localStorage)
 
     expect(loadState(localStorage)).toEqual(state)
+  })
+
+  it('round trips earlier periods, changes, payments and dismissed notifications', () => {
+    const storage = window.localStorage
+    const state = run([
+      {
+        ...issued[0],
+        input: { ...quoteInput, additionalPeople: [{ fullName: 'Jo Lee', dateOfBirth: '1991-02-03' }] },
+      } as AppAction,
+      {
+        type: 'quote/accepted',
+        id: 'p1',
+        quoteId: 'q1',
+        now,
+        frequency: 'monthly',
+        paymentMethod: { type: 'bank_account', lastFour: '1234' },
+      },
+      { type: 'policy/adjusted', id: 'e1', policyId: 'p1', change: { excess: 150 }, now: '2026-02-01T00:00:00.000Z' },
+      { type: 'policy/renewed', policyId: 'p1', now: '2026-12-20T00:00:00.000Z' },
+      { type: 'notifications/dismissed', ids: ['a'] },
+    ])
+    expect(state.policies[0].previousPeriods).toHaveLength(1)
+    expect(state.policies[0].additionalPeople).toHaveLength(1)
+    saveState(state, storage)
+    expect(loadState(storage)).toEqual(state)
   })
 
   it('keeps the attachments on a claim and drops claims with invalid ones', () => {

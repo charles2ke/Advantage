@@ -439,10 +439,7 @@ export function QuoteWizard({ product }: { product: Product }) {
                     {offers.map((offer) => (
                       <li key={offer.productId}>
                         <a href={`#/quote/${offer.productId}`}>Add {offer.productName.toLowerCase()}</a>
-                        <span>
-                          save about {formatCurrency(offer.saving)} a year on about{' '}
-                          {formatCurrency(offer.typicalPremium + offer.saving)}
-                        </span>
+                        <span>save about {formatCurrency(offer.saving)} a year</span>
                       </li>
                     ))}
                   </ul>

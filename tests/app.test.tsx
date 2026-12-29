@@ -586,7 +586,7 @@ describe('Handling claims', () => {
 
     await user.click(screen.getByRole('button', { name: /submit claim/i }))
 
-    expect(screen.getByText(/CLM-000001 submitted/i)).toBeInTheDocument()
+    expect(await screen.findByText(/CLM-000001 submitted/i)).toBeInTheDocument()
     expect(screen.queryByRole('list', { name: /attached files/i })).not.toBeInTheDocument()
     const card = screen.getByRole('article')
     expect(card).toHaveTextContent(/Photos and documents/)

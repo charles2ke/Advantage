@@ -1,0 +1,305 @@
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it } from 'vitest'
+import { App } from '../src/App'
+import { MS_PER_DAY } from '../src/domain/dates'
+import { setFormatLocale } from '../src/domain/format'
+import type { PaymentFrequency, QuoteInput } from '../src/domain/types'
+import { appReducer, type AppAction } from '../src/state/appReducer'
+import { AppProvider } from '../src/state/AppProvider'
+import { EvidenceContext } from '../src/state/EvidenceContext'
+import { emptyState, loadState, saveState } from '../src/state/storage'
+
+const today = new Date().toISOString().slice(0, 10)
+
+afterEach(() => setFormatLocale('en-GB'))
+
+function daysAgo(days: number): string {
+  return new Date(Date.now() - days * MS_PER_DAY).toISOString()
+}
+
+function quote(id: string, when: string, patch: Partial<QuoteInput> = {}): AppAction {
+  return {
+    type: 'quote/created',
+    id,
+    now: when,
+    input: {
+      productId: 'auto',
+      applicant: {
+        fullName: 'Alex Turner',
+        email: 'alex@example.com',
+        dateOfBirth: '1986-01-01',
+        postcode: 'M1 2AB',
+      },
+      sumInsured: 20000,
+      excess: 500,
+      coverageIds: [],
+      riskAnswers: { usage: 'social', claims: 'none', parking: 'driveway' },
+      existingPolicies: 0,
+      ...patch,
+    },
+  }
+}
+
+function buy(when: string, frequency: PaymentFrequency = 'annual'): AppAction[] {
+  return [quote('q1', when), { type: 'quote/accepted', id: 'p1', quoteId: 'q1', now: when, frequency }]
+}
+
+function open(actions: AppAction[], path: string) {
+  saveState(actions.reduce(appReducer, emptyState), localStorage)
+  window.location.hash = path
+  return render(
+    <AppProvider>
+      <App />
+    </AppProvider>,
+  )
+}
+
+const number = 'ADV-AUTO-000001'
+
+describe('payments', () => {
+  it('shows missed instalments and records paying them', async () => {
+    const user = userEvent.setup()
+    open(buy(daysAgo(45), 'monthly'), '/payments')
+
+    expect(screen.getByText('Missed')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /^Pay £/ }))
+
+    expect(screen.queryByText('Missed')).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent(/recorded/)
+    const [first, second, third] = loadState(localStorage).policies[0].billing!.instalments
+    expect([first.paidAt, second.paidAt, third.paidAt].map(Boolean)).toEqual([true, true, false])
+  })
+
+  it('keeps only the last four digits of a payment method', async () => {
+    const user = userEvent.setup()
+    open(buy(daysAgo(1)), '/payments')
+
+    await user.click(screen.getByRole('button', { name: 'Add a payment method' }))
+    await user.selectOptions(screen.getByLabelText('Payment method'), 'card')
+    await user.type(screen.getByLabelText('Last four digits'), '42')
+    await user.click(screen.getByRole('button', { name: 'Save payment method' }))
+    expect(screen.getByRole('alert')).toHaveTextContent(/last four digits/)
+
+    await user.type(screen.getByLabelText('Last four digits'), '4299')
+    await user.click(screen.getByRole('button', { name: 'Save payment method' }))
+    expect(loadState(localStorage).policies[0].paymentMethod).toEqual({ type: 'card', lastFour: '4242' })
+  })
+})
+
+describe('changing a policy', () => {
+  it('shows the price first, and records the change on the schedule once confirmed', async () => {
+    const user = userEvent.setup()
+    open(buy(daysAgo(30)), `/policies/${number}/change`)
+
+    await user.click(screen.getByRole('button', { name: /Adjust how much/ }))
+    await user.click(screen.getByRole('button', { name: 'See what this costs' }))
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+
+    await user.clear(screen.getByLabelText('Vehicle value'))
+    await user.type(screen.getByLabelText('Vehicle value'), '30000')
+    await user.click(screen.getByRole('button', { name: 'See what this costs' }))
+    expect(screen.getByTestId('change-amount')).toHaveTextContent(/You pay £[\d.]+ more/)
+    expect(loadState(localStorage).policies[0].sumInsured).toBe(20000)
+
+    await user.click(screen.getByRole('button', { name: 'Confirm the change' }))
+    expect(loadState(localStorage).policies[0].sumInsured).toBe(30000)
+    await user.click(screen.getByRole('button', { name: 'See the updated schedule' }))
+    expect(screen.getByText(/£20,000 → £30,000/)).toBeInTheDocument()
+  })
+
+  it('adds a named driver', async () => {
+    const user = userEvent.setup()
+    open(buy(daysAgo(30)), `/policies/${number}/change`)
+
+    await user.click(screen.getByRole('button', { name: /Add or remove a named driver/ }))
+    await user.click(screen.getByRole('button', { name: 'Add a named driver' }))
+    await user.type(screen.getByLabelText('Name of named driver 1'), 'Jo Lee')
+    await user.type(screen.getByLabelText('Birth date of named driver 1'), '1990-05-05')
+    await user.click(screen.getByRole('button', { name: 'See what this costs' }))
+    await user.click(screen.getByRole('button', { name: 'Confirm the change' }))
+
+    expect(loadState(localStorage).policies[0].additionalPeople).toEqual([
+      { fullName: 'Jo Lee', dateOfBirth: '1990-05-05' },
+    ])
+  })
+
+  it('refuses a cancelled policy', () => {
+    open(
+      [...buy(daysAgo(30)), { type: 'policy/cancelled', policyId: 'p1', now: daysAgo(1) }],
+      `/policies/${number}/change`,
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent(/only an active policy/i)
+  })
+})
+
+describe('periods of cover', () => {
+  it('still takes a claim for an incident before an early renewal', async () => {
+    const user = userEvent.setup()
+    open(
+      [...buy(daysAgo(350)), { type: 'policy/renewed', policyId: 'p1', now: daysAgo(1) }],
+      '/claims',
+    )
+    await user.selectOptions(screen.getByLabelText('Policy'), number)
+    await user.type(screen.getByLabelText(/date of the incident/i), daysAgo(10).slice(0, 10))
+    await user.type(screen.getByLabelText(/what happened/i), 'Hit from behind while waiting at lights.')
+    await user.type(screen.getByLabelText(/amount claimed/i), '800')
+    await user.click(screen.getByRole('button', { name: /submit claim/i }))
+
+    expect(screen.getByText(/CLM-000001 submitted/)).toBeInTheDocument()
+  })
+})
+
+describe('claim files', () => {
+  it('reports the claim as submitted only once its files are kept', async () => {
+    const user = userEvent.setup()
+    saveState(buy(daysAgo(10)).reduce(appReducer, emptyState))
+    window.location.hash = '/claims'
+    let finish = () => {}
+    const save = () => new Promise<void>((resolve) => (finish = resolve))
+    render(
+      <AppProvider>
+        <EvidenceContext.Provider value={{ save, read: async () => null, keepOnly: async () => {} }}>
+          <App />
+        </EvidenceContext.Provider>
+      </AppProvider>,
+    )
+    await user.selectOptions(screen.getByLabelText('Policy'), 'ADV-AUTO-000001')
+    await user.type(screen.getByLabelText('Date of the incident'), daysAgo(1).slice(0, 10))
+    await user.type(screen.getByLabelText('What happened?'), 'A stone cracked the windscreen.')
+    await user.type(screen.getByLabelText('Amount claimed'), '300')
+    await user.upload(
+      screen.getByLabelText(/Photos and documents/),
+      new File(['Nothing to read here'], 'note.txt', { type: 'text/plain' }),
+    )
+    await user.click(screen.getByRole('button', { name: 'Submit claim' }))
+
+    expect(screen.getByText(/Saving the photos and documents of claim CLM-000001/)).toBeVisible()
+    expect(screen.queryByText(/CLM-000001 submitted/)).not.toBeInTheDocument()
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false)
+
+    finish()
+    expect(await screen.findByText(/CLM-000001 submitted/)).toBeVisible()
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true)
+  })
+})
+
+describe('alerts', () => {
+  it('lists what needs attention and remembers what was dismissed', async () => {
+    const user = userEvent.setup()
+    const { unmount } = open(
+      [...buy(daysAgo(350)), quote('q2', daysAgo(28))],
+      '/alerts',
+    )
+    expect(screen.getAllByRole('button', { name: /^Open:/ })).toHaveLength(2)
+    expect(screen.getByRole('link', { name: 'Alerts (2)' })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Dismiss all' }))
+    expect(screen.getByText(/You are up to date/)).toBeInTheDocument()
+    unmount()
+    render(
+      <AppProvider>
+        <App />
+      </AppProvider>,
+    )
+    expect(screen.getByText(/You are up to date/)).toBeInTheDocument()
+  })
+})
+
+describe('comparing quotes', () => {
+  it('shows saved quotes in one table', async () => {
+    const user = userEvent.setup()
+    open(
+      [
+        quote('q1', daysAgo(2)),
+        quote('q2', daysAgo(1), { excess: 1000, coverageIds: ['breakdown'] }),
+      ],
+      '/compare',
+    )
+    const table = screen.getByRole('table')
+    const excess = within(table).getByRole('row', { name: /^Excess/ })
+    expect(within(excess).getAllByRole('cell').map((cell) => cell.textContent).sort()).toEqual([
+      '£1,000',
+      '£500',
+    ])
+    await user.click(screen.getAllByRole('checkbox')[0])
+    expect(within(excess).getAllByRole('cell')).toHaveLength(1)
+  })
+})
+
+describe('proof of insurance', () => {
+  it('shows a card while the policy is active', () => {
+    open(buy(daysAgo(30)), `/policies/${number}/proof`)
+    const card = screen.getByRole('region', { name: 'Proof of insurance card' })
+    expect(card).toHaveTextContent('Alex Turner')
+    expect(card).toHaveTextContent(number)
+    expect(card).toHaveTextContent(/no real cover/)
+  })
+
+  it('shows none for a policy that has ended', () => {
+    open(buy(daysAgo(400)), `/policies/${number}/proof`)
+    expect(screen.queryByRole('button', { name: 'Share proof' })).not.toBeInTheDocument()
+  })
+})
+
+describe('assistant', () => {
+  it('fills in the claim form for the customer to check and send', async () => {
+    const user = userEvent.setup()
+    open(buy(daysAgo(30)), '/assistant')
+    const say = async (text: string) => {
+      await user.type(screen.getByLabelText('Your message'), `${text}{Enter}`)
+    }
+    await user.click(screen.getByRole('button', { name: 'Make a claim' }))
+    await say('today')
+    await say('Hit from behind while waiting at the lights.')
+    await say('650')
+    await user.click(within(screen.getByRole('log')).getByRole('button'))
+
+    expect(screen.getByLabelText('Policy')).toHaveValue(number)
+    expect(screen.getByLabelText(/date of the incident/i)).toHaveValue(today)
+    expect(screen.getByLabelText(/amount claimed/i)).toHaveValue(650)
+    expect(loadState(localStorage).claims).toHaveLength(0)
+    await user.click(screen.getByRole('button', { name: /submit claim/i }))
+    expect(loadState(localStorage).claims).toHaveLength(1)
+  })
+})
+
+describe('quotes', () => {
+  it('shows a bundle saving, gaps in cover and the monthly choice before buying', async () => {
+    const user = userEvent.setup()
+    open([], '/quote/home')
+    await user.type(screen.getByLabelText(/full name/i), 'Alex Turner')
+    await user.type(screen.getByLabelText(/email address/i), 'alex@example.com')
+    await user.type(screen.getByLabelText('Date of birth'), '1986-01-01')
+    await user.type(screen.getByLabelText('Postcode'), 'M1 2AB')
+    await user.click(screen.getByRole('button', { name: /continue to cover/i }))
+    await user.selectOptions(screen.getByLabelText(/property type/i), 'terraced')
+    for (const select of screen.getAllByRole('combobox')) {
+      if (!(select as HTMLSelectElement).value) {
+        await user.selectOptions(select, (select as HTMLSelectElement).options[1].value)
+      }
+    }
+    await user.click(screen.getByRole('button', { name: /see my price/i }))
+
+    expect(screen.getAllByText(/save about £/i).length).toBeGreaterThan(0)
+    expect(screen.getByText(/accidents at home are not covered/i)).toBeInTheDocument()
+    await user.click(screen.getByRole('radio', { name: /month/i }))
+    await user.click(screen.getByRole('button', { name: /buy this policy/i }))
+    expect(loadState(localStorage).policies[0].billing?.frequency).toBe('monthly')
+  })
+})
+
+describe('markets', () => {
+  it('suggests the name of the tax used in the chosen market', async () => {
+    const user = userEvent.setup()
+    open([], '/admin')
+    const market = screen.getByLabelText<HTMLSelectElement>('Market')
+    const other = [...market.options].find((option) => option.value !== 'GB')!
+    await user.selectOptions(market, other.value)
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+
+    const { settings } = loadState(localStorage)
+    expect(settings.market).toBe(other.value)
+    expect(settings.taxLabel).not.toBe(emptyState.settings.taxLabel)
+  })
+})
