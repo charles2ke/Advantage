@@ -25,12 +25,12 @@ export function EvidenceFiles({
     }
   }, [preview])
 
-  async function open(attachment: ClaimAttachment, use: (file: Blob) => void) {
+  async function open(attachment: ClaimAttachment, show: (file: Blob) => void) {
     setProblem(null)
     try {
       const file = await read(claimId, attachment)
       if (file) {
-        use(file)
+        show(file)
       } else {
         setProblem(`${attachment.name} is not kept in this browser. Only its details are.`)
       }

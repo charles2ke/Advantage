@@ -1,6 +1,8 @@
+import type { PolicyAdjustment } from '../src/domain/adjustments'
 import { findProduct } from '../src/domain/catalog'
 import type { ClaimInput } from '../src/domain/claims'
 import { MAX_CLAIM_ATTACHMENTS } from '../src/domain/claims'
+import { isPaymentMethod } from '../src/domain/payments'
 import { validateQuoteInput } from '../src/domain/rating'
 import { isMarketId } from '../src/domain/markets'
 import {
@@ -9,7 +11,14 @@ import {
   validateSettings,
   type PlatformSettings,
 } from '../src/domain/settings'
-import type { ClaimAttachment, ClaimStatus, QuoteInput } from '../src/domain/types'
+import type {
+  ClaimAttachment,
+  ClaimStatus,
+  NamedPerson,
+  PaymentFrequency,
+  PaymentMethod,
+  QuoteInput,
+} from '../src/domain/types'
 import { integrationCatalog } from '../src/integrations/catalog'
 
 /** The outcome of reading a request body: the parsed value or readable errors. */
@@ -44,6 +53,45 @@ function number(value: unknown, field: string, errors: string[]): number {
 
 function isDate(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(new Date(value).getTime())
+}
+
+const MAX_LIST = 100
+
+function people(value: unknown, errors: string[]): NamedPerson[] {
+  if (!Array.isArray(value) || value.length > MAX_LIST) {
+    errors.push('The people to add must be a list.')
+    return []
+  }
+  return value.map((entry) => {
+    const person = isRecord(entry) ? entry : {}
+    const fullName = text(person.fullName, 'The name of each person', errors)
+    const dateOfBirth = text(person.dateOfBirth, 'The date of birth of each person', errors)
+    if (!isDate(dateOfBirth)) {
+      errors.push('Enter each date of birth as YYYY-MM-DD.')
+    }
+    return { fullName, dateOfBirth }
+  })
+}
+
+function identifier(value: unknown, errors: string[]): string | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (typeof value !== 'string' || !/^[\w.-]{1,64}$/.test(value)) {
+    errors.push('An id is up to 64 letters, digits, dots, dashes and underscores.')
+    return undefined
+  }
+  return value
+}
+
+function result<T>(value: T, errors: string[]): Parsed<T> {
+  return errors.length > 0 ? { ok: false, errors } : { ok: true, value }
+}
+
+/** Reads the id a client may choose for a new record, so it can refer to it before the reply. */
+export function readOptionalId(body: unknown): Parsed<string | undefined> {
+  const errors: string[] = []
+  return result(isRecord(body) ? identifier(body.id, errors) : undefined, errors)
 }
 
 /**
@@ -113,6 +161,9 @@ export function parseQuoteInput(
     }
   }
 
+  const additionalPeople =
+    body.additionalPeople === undefined ? [] : people(body.additionalPeople, errors)
+
   if (errors.length > 0) {
     return { ok: false, errors }
   }
@@ -124,8 +175,9 @@ export function parseQuoteInput(
     coverageIds,
     riskAnswers,
     existingPolicies,
+    ...(additionalPeople.length > 0 ? { additionalPeople } : {}),
   }
-  const problems = validateQuoteInput(input, now)
+  const problems = validateQuoteInput(input, now, settings)
   return problems.length > 0 ? { ok: false, errors: problems } : { ok: true, value: input }
 }
 
@@ -141,13 +193,22 @@ function parseAttachments(value: unknown, errors: string[]): ClaimAttachment[] {
     errors.push(`Add no more than ${MAX_CLAIM_ATTACHMENTS} photos or documents.`)
     return []
   }
+  const ids = new Set<string>()
   return value.map((attachment) => {
     const item = isRecord(attachment) ? attachment : {}
     const size = number(item.size, 'The attachment size', errors)
     if (size < 0 || !Number.isInteger(size)) {
       errors.push('The attachment size must be a whole number of bytes.')
     }
+    const id = identifier(item.id, errors)
+    if (id !== undefined && ids.has(id)) {
+      errors.push('Each attachment needs an id of its own.')
+    }
+    if (id !== undefined) {
+      ids.add(id)
+    }
     return {
+      ...(id === undefined ? {} : { id }),
       name: text(item.name, 'The attachment name', errors),
       type: text(item.type ?? '', 'The attachment type', errors),
       size,
@@ -277,4 +338,157 @@ export function parseSettings(body: unknown): Parsed<PlatformSettings> {
   }
   const problems = validateSettings(settings)
   return problems.length > 0 ? { ok: false, errors: problems } : { ok: true, value: settings }
+}
+
+/** Reads how a quote is to be paid. An empty body buys it with one yearly payment. */
+export function parseAcceptance(
+  body: unknown,
+): Parsed<{ id?: string; frequency?: PaymentFrequency; paymentMethod?: PaymentMethod }> {
+  if (!isRecord(body)) {
+    return { ok: false, errors: ['Send the payment choice as a JSON object.'] }
+  }
+  const errors: string[] = []
+  const id = identifier(body.id, errors)
+  const frequency = body.frequency
+  if (frequency !== undefined && frequency !== 'annual' && frequency !== 'monthly') {
+    return { ok: false, errors: [...errors, 'The payment frequency must be annual or monthly.'] }
+  }
+  let paymentMethod: PaymentMethod | undefined
+  if (body.paymentMethod !== undefined) {
+    const parsed = parsePaymentMethod(body.paymentMethod)
+    if (parsed.ok) {
+      paymentMethod = parsed.value
+    } else {
+      errors.push(...parsed.errors)
+    }
+  }
+  return result({ id, frequency, paymentMethod }, errors)
+}
+
+/** Reads a payment method. Anything longer than four digits is refused, so no card number is kept. */
+export function parsePaymentMethod(body: unknown): Parsed<PaymentMethod> {
+  const { type, lastFour } = isRecord(body) ? body : {}
+  const method = { type, lastFour } as PaymentMethod
+  return typeof lastFour === 'string' && isPaymentMethod(method)
+    ? { ok: true, value: method }
+    : {
+        ok: false,
+        errors: ['Send the type of payment method (card or bank_account) and its last four digits only.'],
+      }
+}
+
+export function parseInstalmentId(body: unknown): Parsed<string> {
+  const errors: string[] = []
+  const id = text(isRecord(body) ? body.instalmentId : undefined, 'The instalmentId', errors)
+  return result(id, errors)
+}
+
+/** Reads a mid-term change; the rules for each change are checked against the policy. */
+export function parseAdjustment(body: unknown): Parsed<{ id?: string; change: PolicyAdjustment }> {
+  if (!isRecord(body)) {
+    return { ok: false, errors: ['Send the changes as a JSON object.'] }
+  }
+  const errors: string[] = []
+  const id = identifier(body.id, errors)
+  const change: PolicyAdjustment = {}
+  if (body.postcode !== undefined) {
+    change.postcode = text(body.postcode, 'The postcode', errors, 16)
+  }
+  if (body.riskAnswers !== undefined) {
+    const answers = isRecord(body.riskAnswers) ? Object.entries(body.riskAnswers) : []
+    if (!isRecord(body.riskAnswers) || answers.length > MAX_LIST) {
+      errors.push('The answers must be a JSON object.')
+    } else {
+      change.riskAnswers = Object.fromEntries(
+        answers.map(([key, value]) => [key, text(value, 'Each answer', errors)]),
+      )
+    }
+  }
+  if (body.additionalPeople !== undefined) {
+    change.additionalPeople = people(body.additionalPeople, errors)
+  }
+  if (body.sumInsured !== undefined) {
+    change.sumInsured = number(body.sumInsured, 'The sum insured', errors)
+  }
+  if (body.excess !== undefined) {
+    change.excess = number(body.excess, 'The excess', errors)
+  }
+  if (body.coverageIds !== undefined) {
+    if (!isStringList(body.coverageIds)) {
+      errors.push('The optional cover must be a list.')
+    } else {
+      change.coverageIds = [...new Set(body.coverageIds)]
+    }
+  }
+  return result({ id, change }, errors)
+}
+
+function isStringList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= MAX_LIST &&
+    value.every((item) => typeof item === 'string' && item.length <= MAX_TEXT)
+  )
+}
+
+export function parseIds(body: unknown): Parsed<string[]> {
+  return isRecord(body) && isStringList(body.ids)
+    ? { ok: true, value: body.ids }
+    : { ok: false, errors: [`Send up to ${MAX_LIST} ids as a list.`] }
+}
+
+const MIN_PASSWORD = 12
+/** Long enough for any passphrase, short enough that hashing one is not a burden. */
+const MAX_PASSWORD = 200
+
+function newPassword(value: unknown, errors: string[]): string {
+  const password = text(value, 'The password', errors, MAX_PASSWORD)
+  if (password.length < MIN_PASSWORD) {
+    errors.push(`Use a password of at least ${MIN_PASSWORD} characters.`)
+  }
+  return password
+}
+
+function emailAddress(value: unknown, errors: string[]): string {
+  return text(value, 'The email address', errors).trim().toLowerCase()
+}
+
+export function parseRegistration(
+  body: unknown,
+): Parsed<{ name: string; email: string; password: string }> {
+  const { name: rawName, email: rawEmail, password: rawPassword } = isRecord(body) ? body : {}
+  const errors: string[] = []
+  const name = text(rawName, 'Your name', errors).trim()
+  const email = emailAddress(rawEmail, errors)
+  const password = newPassword(rawPassword, errors)
+  if (!name) {
+    errors.push('Enter your name.')
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    errors.push('Enter a valid email address.')
+  }
+  return result({ name, email, password }, errors)
+}
+
+export function parseLogin(body: unknown): Parsed<{ email: string; password: string }> {
+  const { email: rawEmail, password: rawPassword } = isRecord(body) ? body : {}
+  const errors: string[] = []
+  const email = emailAddress(rawEmail, errors)
+  const password = text(rawPassword, 'The password', errors, MAX_PASSWORD)
+  return result({ email, password }, errors)
+}
+
+export function parseNewPassword(body: unknown): Parsed<string> {
+  const errors: string[] = []
+  return result(newPassword(isRecord(body) ? body.password : undefined, errors), errors)
+}
+
+export function parsePasswordChange(
+  body: unknown,
+): Parsed<{ currentPassword: string; password: string }> {
+  const { currentPassword: current, password: next } = isRecord(body) ? body : {}
+  const errors: string[] = []
+  const currentPassword = text(current, 'The current password', errors, MAX_PASSWORD)
+  const password = newPassword(next, errors)
+  return result({ currentPassword, password }, errors)
 }

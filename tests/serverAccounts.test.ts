@@ -1,0 +1,418 @@
+// @vitest-environment node
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createApiServer, type ApiOptions } from '../server/app'
+import { fileEvidenceStore } from '../server/evidence'
+import type { Mail } from '../server/mail'
+import { fileStore, memoryStore } from '../server/store'
+import { MS_PER_DAY } from '../src/domain/dates'
+
+const operatorToken = 'operator-'.padEnd(48, 'x')
+const password = 'correct horse battery'
+const quoteRequest = {
+  productId: 'auto',
+  applicant: {
+    fullName: 'Sam Okafor',
+    email: 'sam@example.com',
+    dateOfBirth: '1990-04-04',
+    postcode: 'EH1 1AA',
+  },
+  sumInsured: 20000,
+  excess: 500,
+  coverageIds: [],
+  riskAnswers: { usage: 'social', claims: 'none', parking: 'garage' },
+}
+
+let clock = new Date('2026-03-01T09:30:00.000Z')
+const cleanups: (() => Promise<unknown>)[] = []
+
+afterEach(async () => {
+  clock = new Date('2026-03-01T09:30:00.000Z')
+  while (cleanups.length > 0) {
+    await cleanups.pop()!()
+  }
+})
+
+function client(base: string, token?: string) {
+  return async (method: string, path: string, body?: unknown) => {
+    const isFile = body instanceof Uint8Array
+    const response = await fetch(`${base}/api${path}`, {
+      method,
+      headers: {
+        ...(token ? { Authorization: ['Bearer', token].join(' ') } : {}),
+        ...(body === undefined || isFile ? {} : { 'Content-Type': 'application/json' }),
+      },
+      body: body === undefined ? undefined : isFile ? (body as BodyInit) : JSON.stringify(body),
+    })
+    const type = response.headers.get('content-type') ?? ''
+    return {
+      status: response.status,
+      headers: response.headers,
+      body: type.includes('json') ? await response.json() : Buffer.from(await response.arrayBuffer()),
+    }
+  }
+}
+
+async function start(options: Partial<ApiOptions> = {}) {
+  const store = options.store ?? memoryStore()
+  const { server, sendReminders } = await createApiServer({
+    apiToken: operatorToken,
+    now: () => clock,
+    loginLimit: { windowMs: 60_000, max: 100 },
+    ...options,
+    store,
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())))
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  const anyone = client(base)
+  return {
+    base,
+    anyone,
+    sendReminders,
+    operator: client(base, operatorToken),
+    register: async (email: string) => {
+      const { body, status } = await anyone('POST', '/account', { name: 'A customer', email, password })
+      expect(status).toBe(201)
+      return { call: client(base, body.token), id: body.customer.id as string, token: body.token as string }
+    },
+  }
+}
+
+type Call = ReturnType<typeof client>
+
+async function buy(call: Call, payment?: object) {
+  const { quote } = (await call('POST', '/quotes', quoteRequest)).body
+  const { policy } = (await call('POST', `/quotes/${quote.id}/accept`, payment)).body
+  return { quote, policy }
+}
+
+const photo = new Uint8Array([1, 2, 3, 4])
+
+function claimOn(policyNumber: string) {
+  return {
+    id: 'claim-1',
+    policyNumber,
+    incidentDate: '2026-03-01',
+    description: 'The rear bumper was hit in a car park.',
+    amountClaimed: 900,
+    attachments: [{ id: 'photo-1', name: 'bumper.jpg', type: 'image/jpeg', size: photo.length }],
+  }
+}
+
+describe('Customer accounts', () => {
+  it('keeps each customer’s quotes, policies, claims and files from every other customer', async () => {
+    const api = await start()
+    const ana = await api.register('ana@example.com')
+    const ben = await api.register('ben@example.com')
+    const { quote, policy } = await buy(ana.call)
+    const open = (await ana.call('POST', '/quotes', quoteRequest)).body.quote
+    const { claim } = (await ana.call('POST', '/claims', claimOn(policy.policyNumber))).body
+    expect((await ana.call('PUT', '/claims/claim-1/evidence/photo-1', photo)).status).toBe(204)
+
+    // Nothing is listed.
+    for (const [path, key] of [['/quotes', 'quotes'], ['/policies', 'policies'], ['/claims', 'claims']]) {
+      expect((await ana.call('GET', path)).body[key].length).toBeGreaterThan(0)
+      expect((await ben.call('GET', path)).body[key]).toEqual([])
+    }
+    const { state } = (await ben.call('GET', '/state')).body
+    expect(state).toMatchObject({ quotes: [], policies: [], claims: [] })
+
+    // Knowing the identifiers does not help.
+    const number = policy.policyNumber
+    const attempts: [string, string, unknown?][] = [
+      ['GET', `/policies/${number}`],
+      ['POST', `/policies/${number}/cancel`],
+      ['POST', `/policies/${number}/renew`],
+      ['POST', `/policies/${number}/adjustments`, { excess: 1000 }],
+      ['POST', `/policies/${number}/adjustments/preview`, { excess: 1000 }],
+      ['POST', `/policies/${number}/payments`, { instalmentId: '2026-03-01-1' }],
+      ['PUT', `/policies/${number}/payment-method`, { type: 'card', lastFour: '4242' }],
+      ['POST', `/quotes/${open.id}/accept`],
+      ['DELETE', `/quotes/${quote.id}`],
+      ['GET', '/claims/claim-1/evidence/photo-1'],
+      ['PUT', '/claims/claim-1/evidence/photo-1', photo],
+    ]
+    for (const [method, path, body] of attempts) {
+      expect((await ben.call(method, path, body)).status, `${method} ${path}`).toBe(404)
+    }
+    expect((await ben.call('POST', '/claims', claimOn(number))).status).toBe(422)
+
+    // Nor do the operator's routes, or naming another customer.
+    for (const [method, path, body] of [
+      ['POST', `/claims/${claim.reference}/advance`, { status: 'in_review' }],
+      ['GET', '/customers'],
+      ['PUT', `/customers/${ana.id}/password`, { password: 'another password' }],
+      ['GET', '/backup'],
+      ['PUT', '/settings', {}],
+      ['GET', `/policies?customer=${ana.id}`],
+    ] as [string, string, unknown?][]) {
+      expect((await ben.call(method, path, body)).status, `${method} ${path}`).toBe(403)
+    }
+    expect((await ana.call('GET', `/policies/${number}`)).body.policy.status).toBe('active')
+  })
+
+  it('returns a stored file only with its owner’s credentials, and never replaces it', async () => {
+    const api = await start()
+    const ana = await api.register('ana@example.com')
+    const { policy } = await buy(ana.call)
+    await ana.call('POST', '/claims', claimOn(policy.policyNumber))
+    const path = '/claims/claim-1/evidence/photo-1'
+
+    expect((await ana.call('GET', path)).status).toBe(404)
+    expect((await ana.call('PUT', path, new Uint8Array(3))).status).toBe(422)
+    expect((await ana.call('PUT', path, photo)).status).toBe(204)
+    expect((await ana.call('PUT', path, new Uint8Array(4))).status).toBe(409)
+    expect((await api.anyone('GET', path)).status).toBe(401)
+
+    const file = await ana.call('GET', path)
+    expect([...file.body]).toEqual([...photo])
+    expect(file.headers.get('content-type')).toBe('application/octet-stream')
+    expect(file.headers.get('content-disposition')).toBe('attachment')
+    // The operator assesses the claim, so can see its files.
+    expect((await api.operator('GET', `${path}?customer=${ana.id}`)).status).toBe(200)
+    expect((await api.operator('GET', path)).status).toBe(404)
+  })
+
+  it('lets two customers use the same ids without their files meeting', async () => {
+    const api = await start()
+    const ana = await api.register('ana@example.com')
+    const ben = await api.register('ben@example.com')
+    const other = new Uint8Array([9, 9, 9, 9])
+    for (const [customer, bytes] of [[ana, photo], [ben, other]] as const) {
+      const { policy } = await buy(customer.call)
+      expect((await customer.call('POST', '/claims', claimOn(policy.policyNumber))).status).toBe(201)
+      expect((await customer.call('PUT', '/claims/claim-1/evidence/photo-1', bytes)).status).toBe(204)
+    }
+    expect([...(await ana.call('GET', '/claims/claim-1/evidence/photo-1')).body]).toEqual([...photo])
+    expect([...(await ben.call('GET', '/claims/claim-1/evidence/photo-1')).body]).toEqual([...other])
+    const twice = await ana.call('POST', '/claims', claimOn('ADV-AUTO-000001'))
+    expect(twice.status).toBe(409)
+  })
+
+  it('signs in and out, and changes the password', async () => {
+    const store = memoryStore()
+    const api = await start({ store })
+    const { call, token } = await api.register('Ana@Example.com')
+    expect(JSON.stringify(store.saved)).not.toContain(token)
+    expect(JSON.stringify(store.saved)).not.toContain(password)
+    expect((await call('GET', '/account')).body.customer).toMatchObject({ email: 'ana@example.com' })
+
+    const again = await api.anyone('POST', '/account', { name: 'Eve', email: 'ANA@example.com', password })
+    expect(again.status).toBe(409)
+    const weak = await api.anyone('POST', '/account', { name: '', email: 'nope', password: 'short' })
+    expect(weak.status).toBe(422)
+    expect(weak.body.errors).toHaveLength(3)
+
+    const wrong = await api.anyone('POST', '/session', { email: 'ana@example.com', password: 'wrong' })
+    const unknown = await api.anyone('POST', '/session', { email: 'eve@example.com', password })
+    expect(wrong.status).toBe(401)
+    expect(unknown).toMatchObject({ status: 401, body: wrong.body })
+
+    const signedIn = await api.anyone('POST', '/session', { email: 'ana@example.com ', password })
+    const second = client(api.base, signedIn.body.token)
+    expect((await second('GET', '/state')).status).toBe(200)
+
+    const change = { currentPassword: 'not it at all', password: 'a brand new password' }
+    expect((await second('PUT', '/account/password', change)).status).toBe(403)
+    expect((await second('PUT', '/account/password', { ...change, currentPassword: password })).status).toBe(204)
+    // The other device is signed out and the old password no longer works.
+    expect((await call('GET', '/state')).status).toBe(401)
+    expect((await second('GET', '/state')).status).toBe(200)
+    expect((await api.anyone('POST', '/session', { email: 'ana@example.com', password })).status).toBe(401)
+
+    expect((await second('DELETE', '/session')).status).toBe(204)
+    expect((await second('GET', '/state')).status).toBe(401)
+  })
+
+  it('ends sessions after twelve hours', async () => {
+    const api = await start()
+    const { call } = await api.register('ana@example.com')
+    clock = new Date(clock.getTime() + 12 * 60 * 60 * 1000 - 1000)
+    expect((await call('GET', '/state')).status).toBe(200)
+    clock = new Date(clock.getTime() + 1000)
+    expect((await call('GET', '/state')).status).toBe(401)
+  })
+
+  it('limits password guesses by address and by account', async () => {
+    const api = await start({ loginLimit: { windowMs: 60_000, max: 2 } })
+    const guess = () => api.anyone('POST', '/session', { email: 'ana@example.com', password: 'guess' })
+    expect((await guess()).status).toBe(401)
+    expect((await guess()).status).toBe(401)
+    expect((await guess()).status).toBe(429)
+
+    const other = await start()
+    await other.register('ana@example.com')
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      await other.anyone('POST', '/session', { email: 'ana@example.com', password: 'guess' })
+    }
+    const right = await other.anyone('POST', '/session', { email: 'ana@example.com', password })
+    expect(right.status).toBe(429)
+  })
+
+  it('gives the operator every customer’s records', async () => {
+    const api = await start()
+    const ana = await api.register('ana@example.com')
+    const { policy } = await buy(ana.call)
+    const { claim } = (await ana.call('POST', '/claims', claimOn(policy.policyNumber))).body
+
+    const { customers } = (await api.operator('GET', '/customers')).body
+    expect(customers).toEqual([
+      expect.objectContaining({ id: ana.id, email: 'ana@example.com', policies: 1, openClaims: 1 }),
+    ])
+    expect(JSON.stringify(customers)).not.toContain('scrypt')
+    // The operator's own book stays separate.
+    expect((await api.operator('GET', '/policies')).body.policies).toEqual([])
+    const advance = `/claims/${claim.reference}/advance?customer=${ana.id}`
+    expect((await api.operator('POST', advance, { status: 'in_review' })).status).toBe(200)
+    expect((await ana.call('GET', '/claims')).body.claims[0].status).toBe('in_review')
+    expect((await api.operator('GET', '/policies?customer=nobody')).status).toBe(404)
+
+    const reset = { password: 'given by the operator' }
+    expect((await api.operator('PUT', `/customers/${ana.id}/password`, reset)).status).toBe(204)
+    expect((await ana.call('GET', '/state')).status).toBe(401)
+    expect((await api.anyone('POST', '/session', { email: 'ana@example.com', ...reset })).status).toBe(201)
+  })
+
+  it('can stop taking new accounts', async () => {
+    const api = await start({ allowRegistration: false })
+    const refused = await api.anyone('POST', '/account', { name: 'Ana', email: 'ana@example.com', password })
+    expect(refused.status).toBe(403)
+  })
+
+  it('shares reference numbers and leaves customers alone when a backup is restored', async () => {
+    const api = await start()
+    await buy(api.operator)
+    const backup = (await api.operator('GET', '/backup')).body
+    const ana = await api.register('ana@example.com')
+    const { policy } = await buy(ana.call)
+    expect(policy.policyNumber).toBe('ADV-AUTO-000002')
+
+    expect((await api.operator('POST', '/backup', backup)).status).toBe(200)
+    expect((await ana.call('GET', '/policies')).body.policies).toHaveLength(1)
+    expect((await buy(api.operator)).policy.policyNumber).toBe('ADV-AUTO-000003')
+    const mine = (await api.operator('GET', `/backup?customer=${ana.id}`)).body
+    expect((await api.operator('POST', '/backup', mine)).status).toBe(409)
+  })
+})
+
+describe('Mid-term changes and payments', () => {
+  it('previews a change without making it, then makes it', async () => {
+    const api = await start()
+    const { policy } = await buy((await api.register('ana@example.com')).call)
+    const path = `/policies/${policy.policyNumber}/adjustments`
+    clock = new Date('2026-06-01T09:30:00.000Z')
+    const signedIn = await api.anyone('POST', '/session', { email: 'ana@example.com', password })
+    const call = client(api.base, signedIn.body.token)
+    const change = { sumInsured: 30000, additionalPeople: [{ fullName: 'Kit Okafor', dateOfBirth: '1992-02-02' }] }
+
+    const { preview } = (await call('POST', `${path}/preview`, change)).body
+    expect(preview.amount).toBeGreaterThan(0)
+    expect(preview.effectiveDate).toBe('2026-06-02T00:00:00.000Z')
+    expect((await call('GET', `/policies/${policy.policyNumber}`)).body.policy.sumInsured).toBe(20000)
+
+    const changed = (await call('POST', path, { id: 'change-1', ...change })).body.policy
+    expect(changed.sumInsured).toBe(30000)
+    expect(changed.endorsements).toHaveLength(1)
+    expect(changed.endorsements[0]).toMatchObject({ id: 'change-1', adjustment: preview.adjustment })
+
+    expect((await call('POST', path, { sumInsured: 1 })).status).toBe(422)
+    expect((await call('POST', path, { sumInsured: '1' })).status).toBe(422)
+    expect((await call('POST', path, {})).body.errors).toEqual(['Nothing has been changed yet.'])
+  })
+
+  it('takes monthly instalments and never keeps a card number', async () => {
+    const api = await start()
+    const { call } = await api.register('ana@example.com')
+    const { quote } = (await call('POST', '/quotes', quoteRequest)).body
+    const accept = (paymentMethod: object) =>
+      call('POST', `/quotes/${quote.id}/accept`, { frequency: 'monthly', paymentMethod })
+    expect((await accept({ type: 'card', lastFour: '4242424242424242' })).status).toBe(422)
+    const { policy } = (await accept({ type: 'card', lastFour: '4242' })).body
+    expect(policy.billing.instalments).toHaveLength(12)
+
+    const path = `/policies/${policy.policyNumber}`
+    const second = policy.billing.instalments[1].id
+    const paid = (await call('POST', `${path}/payments`, { instalmentId: second })).body.policy
+    expect(paid.billing.instalments[1].paidWith).toEqual({ type: 'card', lastFour: '4242' })
+    expect((await call('POST', `${path}/payments`, { instalmentId: second })).status).toBe(409)
+    const method = { type: 'bank_account', lastFour: '1234' }
+    expect((await call('PUT', `${path}/payment-method`, method)).body.policy.paymentMethod).toEqual(method)
+  })
+})
+
+describe('Notifications', () => {
+  it('lists reminders until they are dismissed', async () => {
+    const api = await start()
+    const { call } = await api.register('ana@example.com')
+    await call('POST', '/quotes', quoteRequest)
+    clock = new Date(clock.getTime() + 25 * MS_PER_DAY)
+    const { body } = await api.anyone('POST', '/session', { email: 'ana@example.com', password })
+    const later = client(api.base, body.token)
+    const { notifications } = (await later('GET', '/notifications')).body
+    expect(notifications).toEqual([expect.objectContaining({ kind: 'quote-expiring' })])
+    const ids = notifications.map((item: { id: string }) => item.id)
+    expect((await later('POST', '/notifications/dismiss', { ids })).status).toBe(204)
+    expect((await later('GET', '/notifications')).body.notifications).toEqual([])
+  })
+
+  it('emails each reminder once, to the account it belongs to, and retries failures', async () => {
+    const sent: Mail[] = []
+    let failing = true
+    const api = await start({
+      mailer: async (mail) => {
+        if (failing) {
+          throw new Error('mail service is down')
+        }
+        sent.push(mail)
+      },
+    })
+    const { call } = await api.register('ana@example.com')
+    await call('POST', '/quotes', quoteRequest)
+    clock = new Date(clock.getTime() + 25 * MS_PER_DAY)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await api.sendReminders()
+    error.mockRestore()
+    expect(sent).toEqual([])
+    failing = false
+    await api.sendReminders()
+    await api.sendReminders()
+    expect(sent).toEqual([
+      { to: 'ana@example.com', subject: 'Advantage: A saved quote is about to expire', text: expect.any(String) },
+    ])
+  })
+})
+
+describe('Files on disk', () => {
+  it('keeps accounts and evidence between restarts, readable by the owner only', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'advantage-'))
+    cleanups.push(() => rm(directory, { recursive: true, force: true }))
+    const path = join(directory, 'data.json')
+    const files = join(directory, 'evidence')
+    const options = () => ({ store: fileStore(path), evidence: fileEvidenceStore(files) })
+    const first = await start(options())
+    const { call, token } = await first.register('ana@example.com')
+    const { policy } = await buy(call)
+    await call('POST', '/claims', claimOn(policy.policyNumber))
+    await call('PUT', '/claims/claim-1/evidence/photo-1', photo)
+
+    const second = client((await start(options())).base, token)
+    expect((await second('GET', '/policies')).body.policies).toHaveLength(1)
+    expect([...(await second('GET', '/claims/claim-1/evidence/photo-1')).body]).toEqual([...photo])
+    expect((await second('PUT', '/claims/claim-1/evidence/photo-1', photo)).status).toBe(409)
+
+    const [name, ...others] = await readdir(files)
+    expect(others).toEqual([])
+    expect(name).toMatch(/^[0-9a-f]{64}$/)
+    expect((await stat(join(files, name))).mode & 0o777).toBe(0o600)
+
+    // A customer that cannot be read must not be dropped by the next save.
+    const damaged = JSON.parse(await readFile(path, 'utf8'))
+    delete damaged.customers[0].passwordHash
+    await writeFile(path, JSON.stringify(damaged))
+    await expect(fileStore(path).load()).rejects.toThrow(/cannot be read/)
+  })
+})
