@@ -195,7 +195,8 @@ describe('API server', () => {
 
     const cancelled = await api.call(`/api/policies/${policy.policyNumber}/cancel`, { method: 'POST' })
     expect(cancelled.status).toBe(200)
-    expect((await cancelled.json()).policy).toMatchObject({ status: 'cancelled', refund: 94.08 })
+    // The renewed period in full, and the unused days of the one still running.
+    expect((await cancelled.json()).policy).toMatchObject({ status: 'cancelled', refund: 96.4 })
     expect((await api.call(`/api/policies/${policy.policyNumber}/cancel`, { method: 'POST' })).status).toBe(409)
   })
 

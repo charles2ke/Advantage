@@ -1,0 +1,181 @@
+import { describe, expect, it } from 'vitest'
+import {
+  adjustPolicy,
+  previewAdjustment,
+  validateAdjustment,
+  type PolicyAdjustment,
+} from '../src/domain/adjustments'
+import { createClaim, settlementAmount, validateClaimInput } from '../src/domain/claims'
+import { amountPaid, policyInstalments } from '../src/domain/payments'
+import { policyPeriods } from '../src/domain/periods'
+import { cancellationBalance, cancellationRefund, issuePolicy, renewPolicy } from '../src/domain/policies'
+import { createQuote, ratePremium } from '../src/domain/rating'
+import { defaultSettings } from '../src/domain/settings'
+import type { Claim, PaymentFrequency, Policy, QuoteInput } from '../src/domain/types'
+
+const start = new Date('2026-01-01T00:00:00.000Z')
+// The change applies from 2 July: 183 of the 365 days are left.
+const now = new Date('2026-07-01T12:00:00.000Z')
+const input: QuoteInput = {
+  productId: 'home',
+  applicant: {
+    fullName: 'Priya Shah',
+    email: 'priya@example.com',
+    dateOfBirth: '1980-06-15',
+    postcode: 'BS1 4ST',
+  },
+  sumInsured: 250000,
+  excess: 300,
+  coverageIds: [],
+  riskAnswers: { propertyType: 'terraced', security: 'locks', floodRisk: 'low' },
+  existingPolicies: 0,
+}
+const quote = createQuote(input, { id: 'quote-1', sequence: 1, now: start })
+const issue = (frequency: PaymentFrequency = 'annual') =>
+  issuePolicy(quote, { id: 'p', sequence: 1, startDate: start, frequency })
+const options = (claims: Claim[] = []) => ({
+  now,
+  settings: defaultSettings,
+  claims,
+  existingPolicies: 0,
+})
+const check = (policy: Policy, change: PolicyAdjustment, claims: Claim[] = []) =>
+  validateAdjustment(policy, change, now, claims, defaultSettings)
+const more: PolicyAdjustment = { sumInsured: 400000 }
+const claimOn = (incidentDate: string, amountClaimed: number, policy: Policy) =>
+  createClaim(
+    {
+      policyNumber: policy.policyNumber,
+      incidentDate,
+      description: 'A burst pipe flooded the kitchen floor.',
+      amountClaimed,
+    },
+    policy,
+    { id: `claim-${incidentDate}`, sequence: 1, now },
+  )
+
+describe('pricing a change', () => {
+  it('charges the re-rated difference for the days left', () => {
+    const preview = previewAdjustment(issue(), more, options())
+    const rerated = ratePremium({ ...input, ...more }, start, defaultSettings)
+    expect(preview.newPremium).toEqual(rerated)
+    expect(preview.effectiveDate).toBe('2026-07-02T00:00:00.000Z')
+    expect(preview.adjustment).toBeCloseTo(((rerated.total - quote.premium.total) * 183) / 365, 2)
+    expect(preview.amount).toBe(preview.adjustment)
+    expect(preview.changes).toEqual([
+      { label: expect.any(String), from: '£250,000', to: '£400,000' },
+    ])
+  })
+
+  it('prices only the change when the rates have moved since the policy was bought', () => {
+    const settings = { ...defaultSettings, taxRate: 0.4 }
+    const preview = previewAdjustment(issue(), { postcode: 'M1 1AE' }, { ...options(), settings })
+    expect(preview.adjustment).toBe(0)
+    expect(preview.newPremium).toEqual(quote.premium)
+  })
+
+  it('returns money for less cover, unless a claim has been made', () => {
+    const policy = issue()
+    const less = { sumInsured: 100000 }
+    expect(previewAdjustment(policy, less, options()).adjustment).toBeLessThan(0)
+    const claims = [claimOn('2026-03-01', 500, policy)]
+    expect(previewAdjustment(policy, less, options(claims))).toMatchObject({
+      adjustment: 0,
+      refundWithheld: true,
+    })
+  })
+
+  it('loads the premium for each person added', () => {
+    const preview = previewAdjustment(
+      issue(),
+      { additionalPeople: [{ fullName: 'Sam Shah', dateOfBirth: '1982-02-02' }] },
+      options(),
+    )
+    expect(preview.changes[0].to).toMatch(/Sam Shah/)
+    expect(preview.newPremium.total).toBeGreaterThanOrEqual(quote.premium.total)
+  })
+})
+
+describe('making a change', () => {
+  it('records it on the policy and charges it as one payment', () => {
+    const changed = adjustPolicy(issue(), more, { ...options(), id: 'e1' })
+    expect(changed.sumInsured).toBe(400000)
+    expect(changed.endorsements).toHaveLength(1)
+    const [endorsement] = changed.endorsements!
+    expect(endorsement).toMatchObject({ id: 'e1', at: now.toISOString() })
+    expect(endorsement.previousTerms.sumInsured).toBe(250000)
+    expect(policyInstalments(changed)[1]).toMatchObject({ amount: endorsement.adjustment })
+  })
+
+  it('spreads it over the instalments left when paying monthly', () => {
+    const changed = adjustPolicy(issue('monthly'), more, { ...options(), id: 'e1' })
+    const amounts = policyInstalments(changed).map((instalment) => instalment.amount)
+    expect(amounts).toHaveLength(12)
+    expect(amounts.slice(0, 7)).toEqual(Array(7).fill(quote.premium.monthly))
+    const added = amounts.reduce((total, amount) => total + amount, 0) - quote.premium.monthly * 12
+    expect(added).toBeCloseTo(previewAdjustment(issue('monthly'), more, options()).amount, 2)
+  })
+
+  it('keeps the old terms for incidents before the change', () => {
+    const changed = adjustPolicy(issue(), { sumInsured: 400000, excess: 500 }, { ...options(), id: 'e1' })
+    const before = claimOn('2026-07-01', 300000, changed)
+    expect(validateClaimInput(before, changed, new Date('2026-08-01'))).toEqual([
+      'The amount claimed cannot exceed the sum insured.',
+    ])
+    expect(validateClaimInput({ ...before, incidentDate: '2026-07-02' }, changed, new Date('2026-08-01'))).toEqual([])
+    expect(settlementAmount(claimOn('2026-07-01', 1000, changed), changed)).toBe(700)
+    expect(settlementAmount(claimOn('2026-07-02', 1000, changed), changed)).toBe(500)
+  })
+
+  it('returns the changed premium for the unused days when cancelled the next day', () => {
+    const changed = adjustPolicy(issue(), more, { ...options(), id: 'e1' })
+    const paid = previewAdjustment(issue(), more, options())
+    // The extra has not been paid yet, so the refund comes out of what was paid at the start.
+    const refund = cancellationRefund(changed, new Date('2026-07-02T00:00:00.000Z'))
+    expect(refund).toBeCloseTo((quote.premium.total * 183) / 365, 1)
+    expect(paid.adjustment).toBeGreaterThan(0)
+  })
+
+  it('changes the upcoming period as well after an early renewal', () => {
+    const december = new Date('2026-12-20T00:00:00.000Z')
+    const renewed = renewPolicy(issue(), december)
+    const changed = adjustPolicy(renewed, more, { ...options(), now: december, id: 'e1' })
+    expect(policyPeriods(changed).map((period) => period.sumInsured)).toEqual([400000, 400000])
+    expect(changed.endorsements?.[0].effectiveDate).toBe('2027-01-01T00:00:00.000Z')
+  })
+})
+
+describe('checking a change', () => {
+  it('refuses changes the product does not allow', () => {
+    const policy = issue()
+    expect(check(policy, {})).toEqual(['Nothing has been changed yet.'])
+    expect(check(policy, { sumInsured: 1 })[0]).toMatch(/must be between/)
+    expect(check(policy, { excess: 1 })).toEqual(['Choose one of the excess amounts offered.'])
+    expect(check(policy, { coverageIds: ['jetpack'] })).toEqual(['Choose from the optional cover offered.'])
+    expect(check(policy, { postcode: ' ' })).toEqual(['Enter a postcode.'])
+    expect(check(policy, { riskAnswers: { floodRisk: 'extreme' } })[0]).toMatch(/^Answer the question/)
+    expect(check(policy, { additionalPeople: [{ fullName: '', dateOfBirth: '' }] })).toHaveLength(2)
+  })
+
+  it('refuses to insure less than has been claimed, or to change an ended policy', () => {
+    const policy = issue()
+    const claims = [claimOn('2026-03-01', 200000, policy)]
+    expect(check(policy, { sumInsured: 150000 }, claims)[0]).toMatch(/already claimed/)
+    expect(check({ ...policy, status: 'cancelled' }, more)).toEqual(['Only an active policy can be changed.'])
+    expect(
+      validateAdjustment(policy, more, new Date('2027-02-01'), [], defaultSettings),
+    ).toEqual(['Only an active policy can be changed.'])
+  })
+})
+
+describe('monthly instalments', () => {
+  it('settles the cover used against what has been paid', () => {
+    const policy = issue('monthly')
+    expect(amountPaid(policy.billing!)).toBe(quote.premium.monthly)
+    // Half the year used and one month paid.
+    expect(cancellationBalance(policy, new Date('2026-07-02T00:00:00.000Z'))).toBeCloseTo(
+      quote.premium.monthly * 12 * (182 / 365) - quote.premium.monthly,
+      1,
+    )
+  })
+})

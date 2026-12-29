@@ -4,7 +4,7 @@ import { PremiumSummary } from '../components/PremiumSummary'
 import { ProductIcon } from '../components/ProductIcon'
 import { StatusBadge } from '../components/StatusBadge'
 import { getProduct } from '../domain/catalog'
-import { claimsInCurrentTerm } from '../domain/claims'
+import { claimsInPeriod } from '../domain/claims'
 import { formatCount, formatCurrency, formatDate, formatWholeCurrency } from '../domain/format'
 import {
   cancellationRefund,
@@ -406,7 +406,7 @@ function PolicyCard({
           <p className="field__help">
             {refundMessage(
               cancellationRefund(policy, now, state.claims),
-              claimsInCurrentTerm(policy, state.claims).length > 0,
+              claimsInPeriod(policy, policy, state.claims).length > 0,
             )}
           </p>
         </ConfirmPanel>

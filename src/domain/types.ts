@@ -56,6 +56,15 @@ export interface Product {
   riskFactors: RiskFactorDefinition[]
   coverages: CoverageOption[]
   excessOptions: ExcessOption[]
+  /** People who can be added to the policy besides the policyholder; unset when nobody can. */
+  additionalPeople?: {
+    /** What the product calls them, such as "named driver". */
+    label: string
+    max: number
+    minAge: number
+    /** Loading for each person added, as a fraction. */
+    loading: number
+  }
 }
 
 export interface Applicant {
@@ -63,6 +72,12 @@ export interface Applicant {
   email: string
   dateOfBirth: string
   postcode: string
+}
+
+/** Someone covered by the policy besides the policyholder, such as a named driver. */
+export interface NamedPerson {
+  fullName: string
+  dateOfBirth: string
 }
 
 export interface QuoteInput {
@@ -75,6 +90,8 @@ export interface QuoteInput {
   riskAnswers: Record<string, string>
   /** Number of policies the customer already holds, used for the loyalty discount. */
   existingPolicies: number
+  /** People covered besides the policyholder. */
+  additionalPeople?: NamedPerson[]
 }
 
 export interface PremiumBreakdown {
@@ -101,20 +118,81 @@ export interface Quote {
 
 export type PolicyStatus = 'active' | 'lapsed' | 'cancelled'
 
-export interface Policy {
-  id: string
-  policyNumber: string
-  productId: ProductId
-  status: PolicyStatus
+/** The parts of a policy that can be changed in the middle of a period of cover. */
+export interface CoverTerms {
   holder: Applicant
   sumInsured: number
   excess: number
   coverageIds: string[]
   /** Answers to the product risk questions, kept so the policy can be re-rated at renewal. */
   riskAnswers: Record<string, string>
+  /** People covered besides the policyholder. */
+  additionalPeople?: NamedPerson[]
+  /** Premium for the whole period on these terms. */
   premium: PremiumBreakdown
+}
+
+export interface EndorsementChange {
+  label: string
+  from: string
+  to: string
+}
+
+/** A change made to a policy in the middle of a period of cover. */
+export interface Endorsement {
+  id: string
+  /** When the change was agreed. */
+  at: string
+  /** First day the new terms apply to, at midnight UTC. */
+  effectiveDate: string
+  changes: EndorsementChange[]
+  /** The terms this change replaced, which still apply to earlier incidents. */
+  previousTerms: CoverTerms
+  /** Pro rata premium for the rest of the period: positive to pay, negative to return. */
+  adjustment: number
+}
+
+export type PaymentFrequency = 'annual' | 'monthly'
+
+/** How the policyholder pays. Only the last four digits are ever kept. */
+export interface PaymentMethod {
+  type: 'card' | 'bank_account'
+  lastFour: string
+}
+
+export interface Instalment {
+  id: string
+  description: string
+  dueDate: string
+  /** Negative when it is money returned to the policyholder. */
+  amount: number
+  paidAt?: string
+  paidWith?: PaymentMethod
+}
+
+export interface Billing {
+  frequency: PaymentFrequency
+  instalments: Instalment[]
+}
+
+/** One period of cover and the terms it is held on. */
+export interface PolicyPeriod extends CoverTerms {
   startDate: string
   endDate: string
+  endorsements?: Endorsement[]
+  /** Instalments for the period. Policies saved by older versions have none. */
+  billing?: Billing
+}
+
+/** A policy. Its own dates and terms are those of the latest period of cover. */
+export interface Policy extends PolicyPeriod {
+  id: string
+  policyNumber: string
+  productId: ProductId
+  status: PolicyStatus
+  /** Earlier periods of cover, oldest first. The last one can still be running after an early renewal. */
+  previousPeriods?: PolicyPeriod[]
+  paymentMethod?: PaymentMethod
   quoteReference: string
   /** When the policy was cancelled. Only set on cancelled policies. */
   cancelledAt?: string
@@ -130,8 +208,10 @@ export interface ClaimEvent {
   at: string
 }
 
-/** A photo or document added to a claim. Only its details are kept, not its contents. */
+/** A photo or document added to a claim. The file itself is kept in a separate store. */
 export interface ClaimAttachment {
+  /** Key of the stored file. Unset when only the details were kept. */
+  id?: string
   name: string
   /** MIME type reported by the browser; can be empty. */
   type: string

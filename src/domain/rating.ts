@@ -1,5 +1,5 @@
 import { getProduct } from './catalog'
-import { defaultSettings, isProductEnabled, type PlatformSettings } from './settings'
+import { defaultSettings, isProductEnabled, postcodeError, type PlatformSettings } from './settings'
 import type { Applicant, PremiumBreakdown, Product, Quote, QuoteInput } from './types'
 
 /*
@@ -38,6 +38,19 @@ export function calculateAge(dateOfBirth: string, on: Date): number {
 export function ageMultiplier(product: Product, age: number): number {
   const band = product.ageBands.find((candidate) => age <= candidate.maxAge)
   return band ? band.multiplier : 1
+}
+
+/**
+ * Rates everyone covered on the person whose age carries the most risk, plus
+ * the product's loading for each person added besides the policyholder.
+ */
+function peopleMultiplier(product: Product, input: QuoteInput, now: Date): number {
+  const added = input.additionalPeople ?? []
+  const multipliers = [input.applicant, ...added].map(({ dateOfBirth }) => {
+    const age = calculateAge(dateOfBirth, now)
+    return Number.isNaN(age) ? 1 : ageMultiplier(product, age)
+  })
+  return Math.max(...multipliers) * (1 + added.length * (product.additionalPeople?.loading ?? 0))
 }
 
 function riskMultiplier(product: Product, riskAnswers: Record<string, string>): number {
@@ -86,10 +99,8 @@ export function ratePremium(
     product.basePremium + (sumInsured / 1000) * product.ratePerThousand,
   )
 
-  const age = calculateAge(input.applicant.dateOfBirth, now)
   const multiplier =
-    (Number.isNaN(age) ? 1 : ageMultiplier(product, age)) *
-    riskMultiplier(product, input.riskAnswers)
+    peopleMultiplier(product, input, now) * riskMultiplier(product, input.riskAnswers)
   const riskAdjustment = roundCurrency(base * multiplier - base)
 
   const riskAdjusted = base + riskAdjustment
@@ -123,7 +134,11 @@ export function ratePremium(
   }
 }
 
-export function validateApplicant(applicant: Applicant, now: Date = new Date()): string[] {
+export function validateApplicant(
+  applicant: Applicant,
+  now: Date = new Date(),
+  settings: PlatformSettings = defaultSettings,
+): string[] {
   const errors: string[] = []
 
   if (!applicant.fullName.trim()) {
@@ -132,8 +147,9 @@ export function validateApplicant(applicant: Applicant, now: Date = new Date()):
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(applicant.email)) {
     errors.push('Enter a valid email address.')
   }
-  if (!applicant.postcode.trim()) {
-    errors.push('Enter a postcode.')
+  const postcode = postcodeError(applicant.postcode, settings)
+  if (postcode) {
+    errors.push(postcode)
   }
 
   const age = calculateAge(applicant.dateOfBirth, now)
@@ -148,9 +164,13 @@ export function validateApplicant(applicant: Applicant, now: Date = new Date()):
   return errors
 }
 
-export function validateQuoteInput(input: QuoteInput, now: Date = new Date()): string[] {
+export function validateQuoteInput(
+  input: QuoteInput,
+  now: Date = new Date(),
+  settings: PlatformSettings = defaultSettings,
+): string[] {
   const product = getProduct(input.productId)
-  const errors: string[] = validateApplicant(input.applicant, now)
+  const errors: string[] = validateApplicant(input.applicant, now, settings)
 
   if (
     input.sumInsured < product.sumInsured.min ||

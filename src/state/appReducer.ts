@@ -1,3 +1,4 @@
+import { adjustPolicy, validateAdjustment, type PolicyAdjustment } from '../domain/adjustments'
 import {
   advanceClaim,
   canTransition,
@@ -5,25 +6,46 @@ import {
   validateClaimInput,
   type ClaimInput,
 } from '../domain/claims'
-import { cancelPolicy, isRenewable, issuePolicy, renewPolicy } from '../domain/policies'
+import { isPaymentMethod, payInstalment } from '../domain/payments'
+import { cancelPolicy, countPoliciesInForce, isRenewable, issuePolicy, renewPolicy } from '../domain/policies'
 import { createQuote, quoteStatus } from '../domain/rating'
 import { defaultSettings, type PlatformSettings } from '../domain/settings'
-import type { ClaimStatus, Policy, QuoteInput } from '../domain/types'
+import type {
+  ClaimStatus,
+  PaymentFrequency,
+  PaymentMethod,
+  Policy,
+  QuoteInput,
+} from '../domain/types'
 import { policyByNumber, renewalPremium } from './selectors'
 import type { AppState } from './storage'
 
 export type AppAction =
   | { type: 'quote/created'; id: string; input: QuoteInput; now: string }
-  | { type: 'quote/accepted'; id: string; quoteId: string; now: string }
+  | {
+      type: 'quote/accepted'
+      id: string
+      quoteId: string
+      now: string
+      frequency?: PaymentFrequency
+      paymentMethod?: PaymentMethod
+    }
   | { type: 'quote/discarded'; quoteId: string }
   | { type: 'policy/cancelled'; policyId: string; now: string }
   | { type: 'policy/renewed'; policyId: string; now: string }
+  | { type: 'policy/adjusted'; id: string; policyId: string; change: PolicyAdjustment; now: string }
+  | { type: 'policy/payment-method-set'; policyId: string; method: PaymentMethod }
+  | { type: 'payment/made'; policyId: string; instalmentId: string; now: string }
+  | { type: 'notifications/dismissed'; ids: string[] }
   | { type: 'claim/created'; id: string; input: ClaimInput; now: string }
   | { type: 'claim/advanced'; claimId: string; status: ClaimStatus; note: string; now: string }
   | { type: 'settings/updated'; settings: PlatformSettings }
   | { type: 'settings/reset' }
   | { type: 'state/reset' }
   | { type: 'state/replaced'; state: AppState }
+
+/** Dismissed notifications kept; older ones concern events that are long past. */
+const MAX_DISMISSED = 500
 
 function isConverted(state: AppState, quoteReference: string): boolean {
   return state.policies.some((policy) => policy.quoteReference === quoteReference)
@@ -63,12 +85,19 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       if (
         !quote ||
         isConverted(state, quote.reference) ||
-        quoteStatus(quote, state.settings, now) !== 'open'
+        quoteStatus(quote, state.settings, now) !== 'open' ||
+        (action.paymentMethod && !isPaymentMethod(action.paymentMethod))
       ) {
         return state
       }
       const sequence = state.sequences.policy + 1
-      const policy = issuePolicy(quote, { id: action.id, sequence, startDate: now })
+      const policy = issuePolicy(quote, {
+        id: action.id,
+        sequence,
+        startDate: now,
+        frequency: action.frequency,
+        paymentMethod: action.paymentMethod,
+      })
       return {
         ...state,
         policies: [policy, ...state.policies],
@@ -97,6 +126,51 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         return state
       }
       return replacePolicy(state, policy, renewPolicy(policy, now, renewalPremium(state, policy, now)))
+    }
+    case 'policy/adjusted': {
+      const policy = state.policies.find((candidate) => candidate.id === action.policyId)
+      const now = new Date(action.now)
+      if (
+        !policy ||
+        validateAdjustment(policy, action.change, now, state.claims, state.settings).length > 0
+      ) {
+        return state
+      }
+      return replacePolicy(
+        state,
+        policy,
+        adjustPolicy(policy, action.change, {
+          id: action.id,
+          now,
+          settings: state.settings,
+          claims: state.claims,
+          existingPolicies: countPoliciesInForce(state.policies, now, policy.id),
+        }),
+      )
+    }
+    case 'policy/payment-method-set': {
+      const policy = state.policies.find((candidate) => candidate.id === action.policyId)
+      if (!policy || !isPaymentMethod(action.method)) {
+        return state
+      }
+      return replacePolicy(state, policy, { ...policy, paymentMethod: action.method })
+    }
+    case 'payment/made': {
+      const policy = state.policies.find((candidate) => candidate.id === action.policyId)
+      if (!policy) {
+        return state
+      }
+      const paid = payInstalment(policy, action.instalmentId, new Date(action.now))
+      return paid === policy ? state : replacePolicy(state, policy, paid)
+    }
+    case 'notifications/dismissed': {
+      const added = action.ids.filter((id) => !state.dismissedNotifications.includes(id))
+      return added.length === 0
+        ? state
+        : {
+            ...state,
+            dismissedNotifications: [...state.dismissedNotifications, ...added].slice(-MAX_DISMISSED),
+          }
     }
     case 'claim/created': {
       const policy = policyByNumber(state, action.input.policyNumber)
@@ -137,6 +211,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         policies: [],
         claims: [],
         sequences: { quote: 0, policy: 0, claim: 0 },
+        dismissedNotifications: [],
       }
     }
     case 'state/replaced': {

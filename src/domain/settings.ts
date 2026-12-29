@@ -1,6 +1,7 @@
 import { isSupportedBaseUrl } from '../integrations/http'
 import { integrationCatalog, type IntegrationId } from '../integrations/catalog'
 import { products } from './catalog'
+import { getMarket, isMarketId, type MarketId } from './markets'
 import type { ProductId } from './types'
 
 /** Administrator owned configuration for one external service. */
@@ -23,6 +24,10 @@ export interface PlatformSettings {
   brandName: string
   /** Address customers are pointed at for help. */
   supportEmail: string
+  /** Country the platform sells in: address checks and how dates and numbers are written. */
+  market: MarketId
+  /** Name of the tax on the premium, as shown to customers. */
+  taxLabel: string
   /** Insurance premium tax applied to the net premium, as a fraction. */
   taxRate: number
   /** Loading applied when the customer pays monthly instead of annually. */
@@ -49,7 +54,9 @@ export const defaultIntegrationSettings: IntegrationSettings = Object.fromEntrie
 export const defaultSettings: PlatformSettings = {
   brandName: 'Advantage',
   supportEmail: 'support@advantage.example',
-  taxRate: 0.12,
+  market: 'GB',
+  taxLabel: getMarket('GB').taxLabel,
+  taxRate: getMarket('GB').taxRate,
   monthlyLoading: 0.05,
   loyaltyDiscountPerPolicy: 0.05,
   maxLoyaltyDiscount: 0.15,
@@ -76,8 +83,14 @@ export function validateSettings(settings: PlatformSettings): string[] {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(settings.supportEmail)) {
     errors.push('Enter a valid support email address.')
   }
+  if (!isMarketId(settings.market)) {
+    errors.push('Choose the country you sell in.')
+  }
+  if (!settings.taxLabel.trim()) {
+    errors.push('Enter the name of the tax on the premium.')
+  }
   if (!isRate(settings.taxRate)) {
-    errors.push('Insurance premium tax must be between 0% and 50%.')
+    errors.push(`${settings.taxLabel.trim() || 'The tax'} must be between 0% and 50%.`)
   }
   if (!isRate(settings.monthlyLoading)) {
     errors.push('The monthly instalment loading must be between 0% and 50%.')
@@ -119,10 +132,29 @@ export function validateSettings(settings: PlatformSettings): string[] {
   return errors
 }
 
+/** The problem with a postcode in the market the platform sells in, if there is one. */
+export function postcodeError(
+  postcode: string,
+  settings: Pick<PlatformSettings, 'market'>,
+): string | undefined {
+  const market = getMarket(settings.market)
+  const trimmed = postcode.trim()
+  if (!trimmed) {
+    return market.id === 'GB' ? 'Enter a postcode.' : `Enter a ${market.postcodeLabel}.`
+  }
+  return market.postcodePattern && !market.postcodePattern.test(trimmed)
+    ? `Enter a valid ${market.postcodeLabel}, such as ${market.postcodeExample}.`
+    : undefined
+}
+
 export function isIntegrationEnabled(
   settings: PlatformSettings,
   id: IntegrationId,
 ): boolean {
+  // The address lookup only holds UK postcodes.
+  if (id === 'addressLookup' && settings.market !== 'GB') {
+    return false
+  }
   return settings.integrations[id]?.enabled === true
 }
 

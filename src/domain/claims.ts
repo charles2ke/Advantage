@@ -1,6 +1,7 @@
 import { startOfDay } from './dates'
 import { formatCurrency } from './format'
-import type { Claim, ClaimAttachment, ClaimStatus, Policy } from './types'
+import { periodIncludes, periodOn, policyPeriods, termsOn } from './periods'
+import type { Claim, ClaimAttachment, ClaimStatus, Policy, PolicyPeriod } from './types'
 
 export interface ClaimInput {
   policyNumber: string
@@ -54,24 +55,34 @@ export function claimReference(sequence: number): string {
   return `CLM-${pad(sequence, 6)}`
 }
 
-/** Claims on the policy for incidents in its current period of cover, leaving out declined ones. */
-export function claimsInCurrentTerm(policy: Policy, claims: Claim[]): Claim[] {
-  const termStart = startOfDay(new Date(policy.startDate))
+/** Claims on the policy for incidents in one period of cover, leaving out declined ones. */
+export function claimsInPeriod(policy: Policy, period: PolicyPeriod, claims: Claim[]): Claim[] {
   return claims.filter(
     (claim) =>
       claim.policyNumber === policy.policyNumber &&
       claim.status !== 'declined' &&
-      startOfDay(new Date(claim.incidentDate)) >= termStart,
+      periodIncludes(period, new Date(claim.incidentDate)),
   )
 }
 
-/** How much of the sum insured is still available to claim in the current period of cover. */
-export function remainingSumInsured(policy: Policy, claims: Claim[]): number {
-  const claimed = claimsInCurrentTerm(policy, claims).reduce(
+/**
+ * How much of the sum insured is still available for an incident on this date.
+ * Every claim in the same period of cover shares the sum insured.
+ */
+export function remainingSumInsured(
+  policy: Policy,
+  claims: Claim[],
+  incident: Date = new Date(policy.startDate),
+): number {
+  const period = periodOn(policy, incident)
+  if (!period) {
+    return 0
+  }
+  const claimed = claimsInPeriod(policy, period, claims).reduce(
     (total, claim) => total + claim.amountClaimed,
     0,
   )
-  return Math.max(0, policy.sumInsured - claimed)
+  return Math.max(0, termsOn(period, incident).sumInsured - claimed)
 }
 
 export function validateClaimInput(
@@ -89,14 +100,18 @@ export function validateClaimInput(
   }
 
   const incident = new Date(input.incidentDate)
+  const periods = policy ? policyPeriods(policy) : []
+  const period = policy ? periodOn(policy, incident) : undefined
   if (!input.incidentDate || Number.isNaN(incident.getTime())) {
     errors.push('Enter the date of the incident.')
   } else if (startOfDay(incident) > startOfDay(now)) {
     errors.push('The incident date cannot be in the future.')
-  } else if (policy && startOfDay(incident) < startOfDay(new Date(policy.startDate))) {
+  } else if (policy && startOfDay(incident) < startOfDay(new Date(periods[0].startDate))) {
     errors.push('The incident happened before the policy started.')
   } else if (policy && startOfDay(incident) >= startOfDay(new Date(policy.endDate))) {
     errors.push('The incident happened after the policy ended.')
+  } else if (policy && !period) {
+    errors.push('The incident happened between two periods of cover, when the policy had lapsed.')
   }
 
   if (input.description.trim().length < 20) {
@@ -105,10 +120,13 @@ export function validateClaimInput(
 
   if (!Number.isFinite(input.amountClaimed) || input.amountClaimed <= 0) {
     errors.push('Enter the amount you are claiming.')
-  } else if (policy && input.amountClaimed > policy.sumInsured) {
+  } else if (
+    policy &&
+    input.amountClaimed > (period ? termsOn(period, incident) : policy).sumInsured
+  ) {
     errors.push('The amount claimed cannot exceed the sum insured.')
-  } else if (policy) {
-    const remaining = remainingSumInsured(policy, existingClaims)
+  } else if (policy && period) {
+    const remaining = remainingSumInsured(policy, existingClaims, incident)
     if (input.amountClaimed > remaining) {
       errors.push(
         remaining === 0
@@ -148,7 +166,12 @@ export function createClaim(
     ],
     ...(input.attachments?.length
       ? {
-          attachments: input.attachments.map(({ name, type, size }) => ({ name, type, size })),
+          attachments: input.attachments.map(({ id, name, type, size }) => ({
+            ...(id ? { id } : {}),
+            name,
+            type,
+            size,
+          })),
         }
       : {}),
   }
@@ -182,9 +205,16 @@ export function advanceClaim(
     : advanced
 }
 
-/** The amount the customer receives once the policy excess is deducted. */
+/**
+ * The amount the customer receives once the excess is deducted, on the terms in
+ * force on the day of the incident. The latest terms are used when that period
+ * of cover was not kept, as on policies renewed by older versions.
+ */
 export function settlementAmount(claim: Claim, policy: Policy): number {
-  return Math.max(0, Math.min(claim.amountClaimed, policy.sumInsured) - policy.excess)
+  const incident = new Date(claim.incidentDate)
+  const period = periodOn(policy, incident)
+  const terms = period ? termsOn(period, incident) : policy
+  return Math.max(0, Math.min(claim.amountClaimed, terms.sumInsured) - terms.excess)
 }
 
 /** A claim is open while it can still move on to another status. */

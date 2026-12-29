@@ -1,0 +1,376 @@
+import { getProduct } from './catalog'
+import { claimsInPeriod } from './claims'
+import { daysBetween, MS_PER_DAY, startOfDay } from './dates'
+import { formatDate, formatWholeCurrency } from './format'
+import { adjustBilling, instalmentFactor } from './payments'
+import { coverTerms, policyPeriods, withPeriods } from './periods'
+import { policyStatusOn } from './policies'
+import { calculateAge, ratePremium, roundCurrency } from './rating'
+import { postcodeError, type PlatformSettings } from './settings'
+import type {
+  Claim,
+  Endorsement,
+  EndorsementChange,
+  NamedPerson,
+  Policy,
+  PolicyPeriod,
+  PremiumBreakdown,
+  QuoteInput,
+} from './types'
+
+/** The changes a policyholder can make mid-term. Anything left out stays as it is. */
+export interface PolicyAdjustment {
+  postcode?: string
+  /** Answers that change with the address, such as the flood risk. */
+  riskAnswers?: Record<string, string>
+  additionalPeople?: NamedPerson[]
+  sumInsured?: number
+  excess?: number
+  coverageIds?: string[]
+}
+
+export interface AdjustmentPreview {
+  /** First day the new terms apply to. */
+  effectiveDate: string
+  changes: EndorsementChange[]
+  /** Yearly premium before and after the change. */
+  currentPremium: PremiumBreakdown
+  newPremium: PremiumBreakdown
+  /** Pro rata difference for the days left: positive to pay, negative to return. */
+  adjustment: number
+  /** The difference with any monthly instalment loading, which is what is charged or refunded. */
+  amount: number
+  /** A reduction is not refunded once a claim has been made in the period. */
+  refundWithheld: boolean
+}
+
+/** A change applies from the next day, so it can never alter cover for something that has happened. */
+export function adjustmentEffectiveDate(now: Date): Date {
+  return new Date(startOfDay(now) + MS_PER_DAY)
+}
+
+type Terms = Pick<
+  QuoteInput,
+  'applicant' | 'riskAnswers' | 'additionalPeople' | 'sumInsured' | 'excess' | 'coverageIds'
+>
+
+function currentTerms(period: PolicyPeriod): Terms {
+  return {
+    applicant: period.holder,
+    riskAnswers: period.riskAnswers,
+    additionalPeople: period.additionalPeople,
+    sumInsured: period.sumInsured,
+    excess: period.excess,
+    coverageIds: period.coverageIds,
+  }
+}
+
+function adjustedTerms(period: PolicyPeriod, change: PolicyAdjustment): Terms {
+  const terms = currentTerms(period)
+  return {
+    applicant:
+      change.postcode === undefined
+        ? terms.applicant
+        : { ...terms.applicant, postcode: change.postcode.trim() },
+    riskAnswers: change.riskAnswers
+      ? { ...terms.riskAnswers, ...change.riskAnswers }
+      : terms.riskAnswers,
+    additionalPeople:
+      change.additionalPeople?.map((person) => ({
+        fullName: person.fullName.trim(),
+        dateOfBirth: person.dateOfBirth,
+      })) ?? terms.additionalPeople,
+    sumInsured: change.sumInsured ?? terms.sumInsured,
+    excess: change.excess ?? terms.excess,
+    coverageIds: change.coverageIds ?? terms.coverageIds,
+  }
+}
+
+function describePeople(people: NamedPerson[] | undefined): string {
+  return people?.length
+    ? people.map((person) => `${person.fullName} (born ${formatDate(person.dateOfBirth)})`).join(', ')
+    : 'Nobody'
+}
+
+function describeChanges(policy: Policy, before: Terms, after: Terms): EndorsementChange[] {
+  const product = getProduct(policy.productId)
+  const extras = (ids: string[]) =>
+    product.coverages
+      .filter((coverage) => ids.includes(coverage.id))
+      .map((coverage) => coverage.name)
+      .join(', ') || 'None'
+  const answer = (factorId: string, value: string | undefined) =>
+    product.riskFactors
+      .find((factor) => factor.id === factorId)
+      ?.options.find((option) => option.value === value)?.label ?? 'Not answered'
+
+  return [
+    { label: 'Address', from: before.applicant.postcode, to: after.applicant.postcode },
+    ...product.riskFactors.map((factor) => ({
+      label: factor.label,
+      from: answer(factor.id, before.riskAnswers[factor.id]),
+      to: answer(factor.id, after.riskAnswers[factor.id]),
+    })),
+    {
+      label: 'People added to the policy',
+      from: describePeople(before.additionalPeople),
+      to: describePeople(after.additionalPeople),
+    },
+    {
+      label: product.sumInsured.label,
+      from: formatWholeCurrency(before.sumInsured),
+      to: formatWholeCurrency(after.sumInsured),
+    },
+    {
+      label: 'Excess',
+      from: formatWholeCurrency(before.excess),
+      to: formatWholeCurrency(after.excess),
+    },
+    { label: 'Optional cover', from: extras(before.coverageIds), to: extras(after.coverageIds) },
+  ].filter((change) => change.from !== change.to)
+}
+
+/** Periods the change applies to: the one running and, after an early renewal, the next one too. */
+function affectedPeriods(policy: Policy, effectiveDate: Date): PolicyPeriod[] {
+  return policyPeriods(policy).filter(
+    (period) => startOfDay(new Date(period.endDate)) > effectiveDate.getTime(),
+  )
+}
+
+export function validateAdjustment(
+  policy: Policy | undefined,
+  change: PolicyAdjustment,
+  now: Date,
+  claims: Claim[],
+  settings: PlatformSettings,
+): string[] {
+  if (!policy) {
+    return ['Select the policy to change.']
+  }
+  if (policyStatusOn(policy, now) !== 'active') {
+    return ['Only an active policy can be changed.']
+  }
+  const effectiveDate = adjustmentEffectiveDate(now)
+  const periods = affectedPeriods(policy, effectiveDate)
+  if (periods.length === 0) {
+    return ['This period of cover ends today. Renew the policy to change it.']
+  }
+
+  const product = getProduct(policy.productId)
+  const errors: string[] = []
+  const terms = adjustedTerms(policy, change)
+
+  if (change.postcode !== undefined) {
+    const error = postcodeError(terms.applicant.postcode, settings)
+    if (error) {
+      errors.push(error)
+    }
+  }
+  if (change.riskAnswers) {
+    for (const [id, value] of Object.entries(change.riskAnswers)) {
+      const factor = product.riskFactors.find((candidate) => candidate.id === id)
+      if (!factor?.options.some((option) => option.value === value)) {
+        errors.push(factor ? `Answer the question: ${factor.label}` : `There is no question called ${id}.`)
+      }
+    }
+  }
+  if (change.additionalPeople) {
+    const rules = product.additionalPeople
+    if (!rules && change.additionalPeople.length > 0) {
+      errors.push(`${product.name} covers the policyholder only.`)
+    } else if (rules) {
+      if (change.additionalPeople.length > rules.max) {
+        errors.push(`You can add no more than ${rules.max} ${rules.label}${rules.max === 1 ? '' : 's'}.`)
+      }
+      for (const person of change.additionalPeople) {
+        const age = calculateAge(person.dateOfBirth, now)
+        if (!person.fullName.trim()) {
+          errors.push(`Enter the name of each ${rules.label}.`)
+        }
+        if (Number.isNaN(age) || age < 0 || age > 120) {
+          errors.push(`Enter a valid date of birth for each ${rules.label}.`)
+        } else if (age < rules.minAge) {
+          errors.push(`A ${rules.label} must be at least ${rules.minAge} years old.`)
+        }
+      }
+    }
+  }
+  if (change.sumInsured !== undefined) {
+    const { min, max, label } = product.sumInsured
+    if (!Number.isFinite(change.sumInsured) || change.sumInsured < min || change.sumInsured > max) {
+      errors.push(`${label} must be between ${formatWholeCurrency(min)} and ${formatWholeCurrency(max)}.`)
+    } else if (
+      periods.some(
+        (period) =>
+          claimsInPeriod(policy, period, claims).reduce(
+            (total, claim) => total + claim.amountClaimed,
+            0,
+          ) > terms.sumInsured,
+      )
+    ) {
+      errors.push(`${label} cannot be less than the amount already claimed in this period of cover.`)
+    }
+  }
+  if (
+    change.excess !== undefined &&
+    !product.excessOptions.some((option) => option.value === change.excess)
+  ) {
+    errors.push('Choose one of the excess amounts offered.')
+  }
+  if (
+    change.coverageIds &&
+    !change.coverageIds.every((id) => product.coverages.some((coverage) => coverage.id === id))
+  ) {
+    errors.push('Choose from the optional cover offered.')
+  }
+  if (
+    errors.length === 0 &&
+    periods.every((period) => describeChanges(policy, currentTerms(period), adjustedTerms(period, change)).length === 0)
+  ) {
+    errors.push('Nothing has been changed yet.')
+  }
+  return [...new Set(errors)]
+}
+
+/**
+ * Re-rates a period on its new terms. Both sets of terms are rated with the same
+ * rules and only the difference is applied to the premium agreed at the start,
+ * so a tariff change since then never leaks into the price of a small change.
+ */
+function rateChange(
+  policy: Policy,
+  period: PolicyPeriod,
+  after: Terms,
+  settings: PlatformSettings,
+  existingPolicies: number,
+): PremiumBreakdown {
+  const rate = (terms: Terms) =>
+    ratePremium(
+      { ...terms, productId: policy.productId, existingPolicies },
+      new Date(period.startDate),
+      settings,
+    )
+  const current = period.premium
+  const rated = rate(after)
+  const reference = rate(currentTerms(period))
+  const premium = Object.fromEntries(
+    (Object.keys(current) as (keyof PremiumBreakdown)[]).map((key) => [
+      key,
+      roundCurrency(current[key] + rated[key] - reference[key]) + 0,
+    ]),
+  ) as unknown as PremiumBreakdown
+  return premium.total > 0 && premium.monthly > 0 ? premium : rated
+}
+
+interface AdjustmentOptions {
+  id: string
+  now: Date
+  settings: PlatformSettings
+  claims: Claim[]
+  /** Other policies in force, for the loyalty discount. */
+  existingPolicies: number
+}
+
+interface PeriodAdjustment {
+  period: PolicyPeriod
+  adjusted: PolicyPeriod
+  endorsement: Endorsement
+  amount: number
+  refundWithheld: boolean
+}
+
+function adjustPeriod(
+  policy: Policy,
+  period: PolicyPeriod,
+  change: PolicyAdjustment,
+  options: AdjustmentOptions,
+): PeriodAdjustment {
+  const tomorrow = adjustmentEffectiveDate(options.now)
+  const start = new Date(startOfDay(new Date(period.startDate)))
+  const effectiveDate = start > tomorrow ? start : tomorrow
+  const end = new Date(period.endDate)
+  const after = adjustedTerms(period, change)
+  const premium = rateChange(policy, period, after, options.settings, options.existingPolicies)
+  const share = daysBetween(effectiveDate, end) / daysBetween(start, end)
+  const difference = roundCurrency((premium.total - period.premium.total) * share)
+  const refundWithheld =
+    difference < 0 && claimsInPeriod(policy, period, options.claims).length > 0
+  const adjustment = refundWithheld ? 0 : difference
+  const { applicant, ...terms } = after
+  const changed: PolicyPeriod = { ...period, ...terms, holder: applicant, premium }
+  const amount = roundCurrency(adjustment * instalmentFactor(changed))
+  const endorsement: Endorsement = {
+    id: options.id,
+    at: options.now.toISOString(),
+    effectiveDate: effectiveDate.toISOString(),
+    changes: describeChanges(policy, currentTerms(period), after),
+    previousTerms: coverTerms(period),
+    adjustment,
+  }
+  return {
+    period,
+    endorsement,
+    amount,
+    refundWithheld,
+    adjusted: {
+      ...changed,
+      endorsements: [...(period.endorsements ?? []), endorsement],
+      ...(period.billing
+        ? {
+            billing: adjustBilling(period.billing, amount, {
+              id: options.id,
+              now: options.now,
+              effectiveDate,
+            }),
+          }
+        : {}),
+    },
+  }
+}
+
+function adjustPeriods(
+  policy: Policy,
+  change: PolicyAdjustment,
+  options: AdjustmentOptions,
+): PeriodAdjustment[] {
+  return affectedPeriods(policy, adjustmentEffectiveDate(options.now)).map((period) =>
+    adjustPeriod(policy, period, change, options),
+  )
+}
+
+/** What a valid change would do, without making it. */
+export function previewAdjustment(
+  policy: Policy,
+  change: PolicyAdjustment,
+  options: Omit<AdjustmentOptions, 'id'>,
+): AdjustmentPreview {
+  const results = adjustPeriods(policy, change, { ...options, id: 'preview' })
+  const first = results[0]
+  return {
+    effectiveDate: first.endorsement.effectiveDate,
+    changes: first.endorsement.changes,
+    currentPremium: first.period.premium,
+    newPremium: first.adjusted.premium,
+    adjustment: roundCurrency(
+      results.reduce((total, result) => total + result.endorsement.adjustment, 0),
+    ),
+    amount: roundCurrency(results.reduce((total, result) => total + result.amount, 0)),
+    refundWithheld: results.some((result) => result.refundWithheld),
+  }
+}
+
+/** Makes a valid change and records it on every period it affects. */
+export function adjustPolicy(
+  policy: Policy,
+  change: PolicyAdjustment,
+  options: AdjustmentOptions,
+): Policy {
+  const results = adjustPeriods(policy, change, options)
+  return withPeriods(
+    policy,
+    policyPeriods(policy).map(
+      (period) =>
+        results.find((result) => result.period.startDate === period.startDate)?.adjusted ?? period,
+    ),
+  )
+}

@@ -2,7 +2,13 @@ import { findProduct } from '../src/domain/catalog'
 import type { ClaimInput } from '../src/domain/claims'
 import { MAX_CLAIM_ATTACHMENTS } from '../src/domain/claims'
 import { validateQuoteInput } from '../src/domain/rating'
-import { isProductEnabled, validateSettings, type PlatformSettings } from '../src/domain/settings'
+import { isMarketId } from '../src/domain/markets'
+import {
+  defaultSettings,
+  isProductEnabled,
+  validateSettings,
+  type PlatformSettings,
+} from '../src/domain/settings'
 import type { ClaimAttachment, ClaimStatus, QuoteInput } from '../src/domain/types'
 import { integrationCatalog } from '../src/integrations/catalog'
 
@@ -202,6 +208,15 @@ export function parseSettings(body: unknown): Parsed<PlatformSettings> {
   const errors: string[] = []
   const brandName = text(body.brandName, 'The platform name', errors, 80)
   const supportEmail = text(body.supportEmail, 'The support email address', errors)
+  // Both were added later, so clients written before then can leave them out.
+  const market = body.market === undefined ? defaultSettings.market : body.market
+  if (!isMarketId(market)) {
+    errors.push('Choose a country the platform supports.')
+  }
+  const taxLabel =
+    body.taxLabel === undefined
+      ? defaultSettings.taxLabel
+      : text(body.taxLabel, 'The name of the tax', errors, 80)
   const taxRate = number(body.taxRate, 'Insurance premium tax', errors)
   const monthlyLoading = number(body.monthlyLoading, 'The monthly instalment loading', errors)
   const loyaltyDiscountPerPolicy = number(
@@ -244,12 +259,14 @@ export function parseSettings(body: unknown): Parsed<PlatformSettings> {
     }),
   ) as PlatformSettings['integrations']
 
-  if (errors.length > 0) {
+  if (errors.length > 0 || !isMarketId(market)) {
     return { ok: false, errors }
   }
   const settings: PlatformSettings = {
     brandName: brandName.trim(),
     supportEmail: supportEmail.trim(),
+    market,
+    taxLabel: taxLabel.trim(),
     taxRate,
     monthlyLoading,
     loyaltyDiscountPerPolicy,

@@ -352,6 +352,7 @@ describe('persistence', () => {
       claims: [],
       // The stored quote counter is invalid, so it restarts after the quote already issued.
       sequences: { quote: 1, policy: 1, claim: 0 },
+      dismissedNotifications: [],
     })
   })
 

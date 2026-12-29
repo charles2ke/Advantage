@@ -137,10 +137,10 @@ describe('rateRenewal', () => {
 
 describe('cancellation', () => {
   // A premium of £365 makes the pro rata refund £1 for each unused day of cover.
-  const policy = {
-    ...issuePolicy(quote, { id: 'policy-1', sequence: 1, startDate: now }),
-    premium: { ...quote.premium, total: 365 },
-  }
+  const policy = issuePolicy(
+    { ...quote, premium: { ...quote.premium, total: 365 } },
+    { id: 'policy-1', sequence: 1, startDate: now },
+  )
   const hundredDaysIn = new Date('2026-04-11T10:00:00.000Z')
   const claim = createClaim(
     {
