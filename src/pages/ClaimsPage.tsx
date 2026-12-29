@@ -27,7 +27,9 @@ import type { Claim, ClaimAttachment, ClaimStatus, Policy } from '../domain/type
 import { createTextRecogniser } from '../integrations/ocr'
 import { navigate } from '../router'
 import { newId, useApp } from '../state/AppContext'
+import { claimDraft, setClaimDraft } from '../state/claimDraft'
 import { useEvidence } from '../state/EvidenceContext'
+import { useRemote } from '../state/RemoteContext'
 import { policyByNumber } from '../state/selectors'
 
 const transitionNotes: Record<ClaimStatus, string> = {
@@ -83,10 +85,13 @@ export function ClaimsPage() {
   const evidence = useEvidence()
   const claimablePolicies = state.policies.filter((policy) => policy.status !== 'cancelled')
 
-  const [policyNumber, setPolicyNumber] = useState('')
-  const [incidentDate, setIncidentDate] = useState('')
-  const [description, setDescription] = useState('')
-  const [amountClaimed, setAmountClaimed] = useState('')
+  /** Answers already given to the assistant. */
+  const [started] = useState(claimDraft)
+  useEffect(() => () => setClaimDraft(null), [])
+  const [policyNumber, setPolicyNumber] = useState(started?.policyNumber ?? '')
+  const [incidentDate, setIncidentDate] = useState(started?.incidentDate ?? '')
+  const [description, setDescription] = useState(started?.description ?? '')
+  const [amountClaimed, setAmountClaimed] = useState(started?.amountClaimed ?? '')
   const [attachments, setAttachments] = useState<ClaimAttachment[]>([])
   /** The chosen files by attachment id, kept in memory until the claim is submitted. */
   const files = useRef(new Map<string, File>())
@@ -272,6 +277,12 @@ export function ClaimsPage() {
               <div className="alert alert--success" role="status">
                 <strong>Claim {submittedReference} submitted.</strong>
                 <p>We will be in touch within one working day.</p>
+              </div>
+            )}
+
+            {started && !submittedReference && (
+              <div className="alert alert--info" role="status">
+                The assistant filled in your answers. Check them, then submit the claim.
               </div>
             )}
 
@@ -484,6 +495,7 @@ function ClaimCard({
   onAdvance: (status: ClaimStatus, note: string) => void
 }) {
   const { state } = useApp()
+  const { session } = useRemote()
   const [note, setNote] = useState('')
   const policy = policyByNumber(state, claim.policyNumber)
   const product = getProduct(claim.productId)
@@ -544,7 +556,7 @@ function ClaimCard({
         ))}
       </ol>
 
-      {nextStatuses.length > 0 && (
+      {!session && nextStatuses.length > 0 && (
         <div>
           <div className="field">
             <label htmlFor={noteId}>Handler note (optional)</label>

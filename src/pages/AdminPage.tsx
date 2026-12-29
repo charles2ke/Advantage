@@ -9,6 +9,7 @@ import {
   type IntegrationSetting,
   type PlatformSettings,
 } from '../domain/settings'
+import { getMarket, markets, type MarketId } from '../domain/markets'
 import { integrationCatalog, type IntegrationId } from '../integrations/catalog'
 import type { Claim, ProductId } from '../domain/types'
 import { useApp } from '../state/AppContext'
@@ -113,6 +114,7 @@ export function AdminPage() {
       ...draft,
       brandName: draft.brandName.trim(),
       supportEmail: draft.supportEmail.trim(),
+      taxLabel: draft.taxLabel.trim(),
     }
     const found = validateSettings(settings)
     setErrors(found)
@@ -290,6 +292,27 @@ export function AdminPage() {
             />
             <span className="field__help">Where customers are told to go for help.</span>
           </div>
+          <div className="field">
+            <label htmlFor="market">Market</label>
+            <select
+              id="market"
+              value={draft.market}
+              onChange={(event) => {
+                const market = getMarket(event.target.value as MarketId)
+                update({ market: market.id, taxLabel: market.taxLabel, taxRate: market.taxRate })
+              }}
+            >
+              {markets.map((market) => (
+                <option key={market.id} value={market.id}>
+                  {market.name}
+                </option>
+              ))}
+            </select>
+            <span className="field__help">
+              Sets how postcodes are checked and how dates and numbers are written, and suggests a
+              tax name and rate for you to check. Prices stay in pounds.
+            </span>
+          </div>
         </section>
 
         <section className="card">
@@ -319,7 +342,16 @@ export function AdminPage() {
         <div className="grid grid--two">
           <div className="card">
             <div className="field">
-              <label htmlFor="taxRate">Insurance premium tax (%)</label>
+              <label htmlFor="taxLabel">Name of the tax</label>
+              <input
+                id="taxLabel"
+                type="text"
+                value={draft.taxLabel}
+                onChange={(event) => update({ taxLabel: event.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="taxRate">{draft.taxLabel.trim() || 'Tax'} (%)</label>
               <input
                 id="taxRate"
                 type="number"

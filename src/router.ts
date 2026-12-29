@@ -19,13 +19,22 @@ export function navigate(path: string): void {
 }
 
 /** Minimal hash based router: keeps the app deployable as static files. */
-export function useRoute(): { path: string; segments: string[]; navigate: (path: string) => void } {
+export function useRoute(): {
+  path: string
+  segments: string[]
+  /** What follows a question mark in the path, such as the policy to show. */
+  query: URLSearchParams
+  navigate: (path: string) => void
+} {
   const path = useSyncExternalStore(subscribe, currentPath, currentPath)
   const go = useCallback((next: string) => navigate(next), [])
 
+  const [place, search = ''] = path.split('?')
+
   return {
     path,
-    segments: path.split('/').filter(Boolean),
+    segments: place.split('/').filter(Boolean),
+    query: new URLSearchParams(search),
     navigate: go,
   }
 }

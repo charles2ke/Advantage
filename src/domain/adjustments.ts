@@ -5,7 +5,7 @@ import { formatDate, formatWholeCurrency } from './format'
 import { adjustBilling, instalmentFactor } from './payments'
 import { coverTerms, policyPeriods, withPeriods } from './periods'
 import { policyStatusOn } from './policies'
-import { calculateAge, ratePremium, roundCurrency } from './rating'
+import { ratePremium, roundCurrency, validateAdditionalPeople } from './rating'
 import { postcodeError, type PlatformSettings } from './settings'
 import type {
   Claim,
@@ -175,25 +175,7 @@ export function validateAdjustment(
     }
   }
   if (change.additionalPeople) {
-    const rules = product.additionalPeople
-    if (!rules && change.additionalPeople.length > 0) {
-      errors.push(`${product.name} covers the policyholder only.`)
-    } else if (rules) {
-      if (change.additionalPeople.length > rules.max) {
-        errors.push(`You can add no more than ${rules.max} ${rules.label}${rules.max === 1 ? '' : 's'}.`)
-      }
-      for (const person of change.additionalPeople) {
-        const age = calculateAge(person.dateOfBirth, now)
-        if (!person.fullName.trim()) {
-          errors.push(`Enter the name of each ${rules.label}.`)
-        }
-        if (Number.isNaN(age) || age < 0 || age > 120) {
-          errors.push(`Enter a valid date of birth for each ${rules.label}.`)
-        } else if (age < rules.minAge) {
-          errors.push(`A ${rules.label} must be at least ${rules.minAge} years old.`)
-        }
-      }
-    }
+    errors.push(...validateAdditionalPeople(product, change.additionalPeople, now))
   }
   if (change.sumInsured !== undefined) {
     const { min, max, label } = product.sumInsured

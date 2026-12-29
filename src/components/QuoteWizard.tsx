@@ -1,14 +1,26 @@
 import { useMemo, useState } from 'react'
+import { bundleOffers } from '../domain/advice'
 import { formatCurrency, formatDate, formatWholeCurrency } from '../domain/format'
-import { countPoliciesInForce } from '../domain/policies'
+import { emptyPaymentMethod, isPaymentMethod, paymentFrequencyLabels } from '../domain/payments'
+import { countPoliciesInForce, policyStatusOn } from '../domain/policies'
 import { quoteStatus, ratePremium, validateApplicant, validateQuoteInput } from '../domain/rating'
-import type { Applicant, Product, QuoteInput } from '../domain/types'
+import type {
+  Applicant,
+  NamedPerson,
+  PaymentFrequency,
+  PaymentMethod,
+  Product,
+  QuoteInput,
+} from '../domain/types'
 import { navigate } from '../router'
 import { newId, useApp } from '../state/AppContext'
 import { policyForQuote, savedApplicant } from '../state/selectors'
+import { AdditionalPeopleFields } from './AdditionalPeopleFields'
 import { AddressLookupField } from './AddressLookupField'
+import { CoverageGaps } from './CoverageGaps'
 import { ErrorSummary } from './ErrorSummary'
 import { CurrencyConverter } from './CurrencyConverter'
+import { PaymentMethodFields } from './PaymentMethodFields'
 import { PremiumSummary } from './PremiumSummary'
 
 const stepTitles = ['Your details', 'Your cover', 'Your quote']
@@ -37,6 +49,9 @@ export function QuoteWizard({ product }: { product: Product }) {
   const [excess, setExcess] = useState(() => defaultExcess(product))
   const [coverageIds, setCoverageIds] = useState<string[]>([])
   const [riskAnswers, setRiskAnswers] = useState<Record<string, string>>({})
+  const [people, setPeople] = useState<NamedPerson[]>([])
+  const [frequency, setFrequency] = useState<PaymentFrequency>('annual')
+  const [paymentMethod, setPaymentMethod] = useState(emptyPaymentMethod)
   const [errors, setErrors] = useState<string[]>([])
   const [quoteId, setQuoteId] = useState<string | null>(null)
 
@@ -51,14 +66,30 @@ export function QuoteWizard({ product }: { product: Product }) {
       coverageIds,
       riskAnswers,
       existingPolicies,
+      ...(people.length > 0 ? { additionalPeople: people } : {}),
     }),
-    [applicant, coverageIds, excess, existingPolicies, product.id, riskAnswers, sumInsured],
+    [applicant, coverageIds, excess, existingPolicies, people, product.id, riskAnswers, sumInsured],
   )
 
   const livePremium = useMemo(() => ratePremium(input, new Date(), state.settings), [input, state.settings])
   const quote = state.quotes.find((candidate) => candidate.id === quoteId)
   const policy = quote ? policyForQuote(state, quote.reference) : undefined
   const status = quote ? quoteStatus(quote, state.settings, new Date()) : undefined
+
+  const offers =
+    step === 2 && quote
+      ? bundleOffers({
+          productId: product.id,
+          applicant: quote.input.applicant,
+          // The policy just bought is the one the offers add to.
+          existingPolicies: policy ? existingPolicies - 1 : existingPolicies,
+          heldProducts: state.policies
+            .filter((held) => policyStatusOn(held, new Date()) === 'active')
+            .map((held) => held.productId),
+          settings: state.settings,
+          now: new Date(),
+        })
+      : []
 
   function updateApplicant(patch: Partial<Applicant>) {
     setApplicant((current) => ({ ...current, ...patch }))
@@ -79,7 +110,7 @@ export function QuoteWizard({ product }: { product: Product }) {
   }
 
   function goToCover() {
-    const found = validateApplicant(applicant)
+    const found = validateApplicant(applicant, new Date(), state.settings)
     setErrors(found)
     if (found.length === 0) {
       setPrefilled(false)
@@ -88,7 +119,7 @@ export function QuoteWizard({ product }: { product: Product }) {
   }
 
   function generateQuote() {
-    const found = validateQuoteInput(input)
+    const found = validateQuoteInput(input, new Date(), state.settings)
     setErrors(found)
     if (found.length > 0) {
       return
@@ -103,10 +134,18 @@ export function QuoteWizard({ product }: { product: Product }) {
     if (!quote) {
       return
     }
+    const method = paymentMethod.type ? (paymentMethod as PaymentMethod) : undefined
+    if (method && !isPaymentMethod(method)) {
+      setErrors(['Enter the last four digits of your card or account.'])
+      return
+    }
+    setErrors([])
     dispatch({
       type: 'quote/accepted',
       id: newId(),
       quoteId: quote.id,
+      frequency,
+      ...(method ? { paymentMethod: method } : {}),
       now: new Date().toISOString(),
     })
   }
@@ -266,6 +305,8 @@ export function QuoteWizard({ product }: { product: Product }) {
                 </div>
               ))}
 
+              <AdditionalPeopleFields product={product} people={people} onChange={setPeople} />
+
               <fieldset>
                 <legend>Optional extras</legend>
                 {product.coverages.map((coverage) => (
@@ -331,18 +372,50 @@ export function QuoteWizard({ product }: { product: Product }) {
                   </div>
                 </>
               ) : (
-                <div className="button-row">
-                  <button type="button" className="button" onClick={buyPolicy}>
-                    Buy this policy
-                  </button>
-                  <button
-                    type="button"
-                    className="button button--secondary"
-                    onClick={() => setStep(1)}
-                  >
-                    Change my cover
-                  </button>
-                </div>
+                <>
+                  <CoverageGaps cover={quote.input} />
+                  <fieldset>
+                    <legend>How would you like to pay?</legend>
+                    {(['annual', 'monthly'] as const).map((option) => (
+                      <label className="checkbox-option" key={option}>
+                        <input
+                          type="radio"
+                          name="frequency"
+                          checked={frequency === option}
+                          onChange={() => setFrequency(option)}
+                        />
+                        <span>
+                          <strong>{paymentFrequencyLabels[option]}</strong>
+                          <span className="checkbox-option__text">
+                            {' '}
+                            —{' '}
+                            {option === 'annual'
+                              ? formatCurrency(quote.premium.total)
+                              : `12 payments of ${formatCurrency(quote.premium.monthly)}`}
+                          </span>
+                        </span>
+                      </label>
+                    ))}
+                  </fieldset>
+                  <PaymentMethodFields
+                    id="quote-payment"
+                    optional
+                    value={paymentMethod}
+                    onChange={setPaymentMethod}
+                  />
+                  <div className="button-row">
+                    <button type="button" className="button" onClick={buyPolicy}>
+                      Buy this policy
+                    </button>
+                    <button
+                      type="button"
+                      className="button button--secondary"
+                      onClick={() => setStep(1)}
+                    >
+                      Change my cover
+                    </button>
+                  </div>
+                </>
               )}
               {policy && (
                 <div className="button-row">
@@ -354,6 +427,26 @@ export function QuoteWizard({ product }: { product: Product }) {
                     View my policies
                   </button>
                 </div>
+              )}
+              {offers.length > 0 && (
+                <section className="section" aria-label="Save by adding cover">
+                  <h3>Save by adding cover</h3>
+                  <p className="field__help">
+                    Each policy you hold lowers the price of the next one. These are estimates for
+                    typical answers.
+                  </p>
+                  <ul className="summary">
+                    {offers.map((offer) => (
+                      <li key={offer.productId}>
+                        <a href={`#/quote/${offer.productId}`}>Add {offer.productName.toLowerCase()}</a>
+                        <span>
+                          save about {formatCurrency(offer.saving)} a year on about{' '}
+                          {formatCurrency(offer.typicalPremium + offer.saving)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
               )}
             </>
           )}

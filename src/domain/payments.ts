@@ -210,3 +210,11 @@ export function describePaymentPlan(period: PolicyPeriod): string {
     ? `${formatCurrency(period.premium.monthly)} a month`
     : `${formatCurrency(period.premium.total)} a year`
 }
+
+/** A payment method while the customer is still filling it in. */
+export interface PaymentMethodDraft {
+  type: PaymentMethod['type'] | ''
+  lastFour: string
+}
+
+export const emptyPaymentMethod: PaymentMethodDraft = { type: '', lastFour: '' }

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { lookupPostcode, type AddressDetails } from '../integrations/addressLookup'
+import { getMarket } from '../domain/markets'
 import { integrationBaseUrl, isIntegrationEnabled } from '../domain/settings'
 import { useApp } from '../state/AppContext'
 
@@ -15,7 +16,9 @@ interface AddressLookupFieldProps {
  */
 export function AddressLookupField({ value, onChange }: AddressLookupFieldProps) {
   const { state } = useApp()
-  const enabled = isIntegrationEnabled(state.settings, 'addressLookup')
+  const market = getMarket(state.settings.market)
+  // The lookup service only knows UK postcodes.
+  const enabled = market.id === 'GB' && isIntegrationEnabled(state.settings, 'addressLookup')
   const [busy, setBusy] = useState(false)
   const [address, setAddress] = useState<AddressDetails | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -38,7 +41,7 @@ export function AddressLookupField({ value, onChange }: AddressLookupFieldProps)
 
   return (
     <div className="field">
-      <label htmlFor="postcode">Postcode</label>
+      <label htmlFor="postcode">{market.postcodeLabel}</label>
       <input
         id="postcode"
         type="text"
@@ -51,6 +54,9 @@ export function AddressLookupField({ value, onChange }: AddressLookupFieldProps)
           setError(null)
         }}
       />
+      {market.id !== 'GB' && (
+        <span className="field__help">For example, {market.postcodeExample}.</span>
+      )}
       {enabled && (
         <>
           <div className="button-row">

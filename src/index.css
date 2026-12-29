@@ -742,6 +742,22 @@ legend {
   color: var(--danger);
 }
 
+.badge--payment-paid,
+.badge--payment-refunded {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.badge--payment-due {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.badge--payment-missed {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
 .badge--expired {
   background: var(--warning-soft);
   color: var(--warning);
@@ -975,6 +991,118 @@ legend {
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
+}
+
+.person {
+  border-top: 1px solid var(--line);
+  padding-block: 1rem;
+}
+
+.plain-list,
+.notifications {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.notifications {
+  display: grid;
+  gap: 1rem;
+}
+
+.notifications h2 {
+  font-size: 1.125rem;
+}
+
+.chat {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  list-style: none;
+  margin: 0 0 1rem;
+  padding: 0;
+}
+
+.chat__turn {
+  align-self: flex-start;
+  max-width: min(85%, 40rem);
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius);
+  background: var(--brand-soft);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.chat__turn--customer {
+  align-self: flex-end;
+  background: var(--brand-fill);
+  color: #ffffff;
+}
+
+.chat__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.chat__form {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+
+.chat__form input {
+  flex: 1;
+  min-width: 0;
+}
+
+.proof {
+  max-width: 30rem;
+  margin-bottom: 1.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.proof__head {
+  padding: 1.25rem 1.5rem;
+  background: var(--brand-fill);
+  color: #ffffff;
+}
+
+.proof__head h2 {
+  color: inherit;
+}
+
+.proof__head p {
+  margin: 0;
+}
+
+.proof__rows {
+  display: grid;
+  gap: 1rem;
+  margin: 0;
+  padding: 1.25rem 1.5rem;
+}
+
+.proof__rows dt,
+.proof__note {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.proof__rows dd {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.proof__note {
+  margin: 0;
+  padding: 0 1.5rem 1.25rem;
 }
 
 @media print {

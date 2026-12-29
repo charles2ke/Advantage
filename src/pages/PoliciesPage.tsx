@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { ConfirmPanel } from '../components/ConfirmPanel'
+import { CoverageGaps } from '../components/CoverageGaps'
 import { PremiumSummary } from '../components/PremiumSummary'
 import { ProductIcon } from '../components/ProductIcon'
 import { StatusBadge } from '../components/StatusBadge'
 import { getProduct } from '../domain/catalog'
 import { claimsInPeriod } from '../domain/claims'
 import { formatCount, formatCurrency, formatDate, formatWholeCurrency } from '../domain/format'
+import { outstandingInstalments, paymentFrequencyLabels } from '../domain/payments'
+import { policyPeriods } from '../domain/periods'
 import {
-  cancellationRefund,
+  cancellationBalance,
   filterPolicies,
   isRenewable,
   POLICY_TERM_MONTHS,
@@ -18,10 +21,10 @@ import {
   type PolicyFilterStatus,
 } from '../domain/policies'
 import { quoteStatus, type QuoteStatus } from '../domain/rating'
-import type { Policy, PolicyStatus, Quote } from '../domain/types'
+import type { PaymentFrequency, Policy, PolicyStatus, Quote } from '../domain/types'
 import { navigate } from '../router'
 import { newId, useApp } from '../state/AppContext'
-import { renewalPremium } from '../state/selectors'
+import { renewalPremium, savedQuotes } from '../state/selectors'
 
 const policyStatuses = Object.keys(policyStatusLabels) as PolicyStatus[]
 
@@ -39,9 +42,7 @@ export function PoliciesPage() {
   // outcome can still be read when the policy no longer matches the status filter.
   const [changedPolicyIds, setChangedPolicyIds] = useState<string[]>([])
   const now = new Date()
-  const savedQuotes = state.quotes.filter(
-    (quote) => !state.policies.some((policy) => policy.quoteReference === quote.reference),
-  )
+  const quotes = savedQuotes(state)
   const matchingPolicies = filterPolicies(state.policies, { query, status: statusFilter }, now)
   const visiblePolicies = state.policies.filter(
     (policy) => matchingPolicies.includes(policy) || changedPolicyIds.includes(policy.id),
@@ -159,8 +160,15 @@ export function PoliciesPage() {
       </section>
 
       <section className="section">
-        <h2>Saved quotes</h2>
-        {savedQuotes.length === 0 ? (
+        <div className="section__title">
+          <h2>Saved quotes</h2>
+          {quotes.length > 1 && (
+            <button type="button" className="button button--ghost" onClick={() => navigate('/compare')}>
+              Compare quotes
+            </button>
+          )}
+        </div>
+        {quotes.length === 0 ? (
           <div className="card empty-state">
             <p>
               No saved quotes. Any quote you generate is kept here and can be bought for{' '}
@@ -169,16 +177,17 @@ export function PoliciesPage() {
           </div>
         ) : (
           <div className="grid">
-            {savedQuotes.map((quote) => (
+            {quotes.map((quote) => (
               <QuoteCard
                 key={quote.id}
                 quote={quote}
                 status={quoteStatus(quote, state.settings, now)}
-                onAccept={() =>
+                onAccept={(frequency) =>
                   dispatch({
                     type: 'quote/accepted',
                     id: newId(),
                     quoteId: quote.id,
+                    frequency,
                     now: new Date().toISOString(),
                   })
                 }
@@ -214,6 +223,7 @@ function PolicyCard({
   const now = new Date()
   const status = policyStatusOn(policy, now)
   const renewable = isRenewable(policy, now)
+  const owed = outstandingInstalments(policy, now).reduce((sum, { amount }) => sum + amount, 0)
   const coverages = product.coverages.filter((coverage) =>
     policy.coverageIds.includes(coverage.id),
   )
@@ -286,9 +296,18 @@ function PolicyCard({
           Policy cancelled.{' '}
           {policy.refund
             ? `A refund of ${formatCurrency(policy.refund)} will be paid to you.`
-            : 'No refund is due.'}
+            : owed > 0
+              ? `You still owe ${formatCurrency(owed)} for the cover you have used.`
+              : 'No refund is due.'}
         </p>
       )}
+      {status !== 'cancelled' && owed > 0 && (
+        <p className="alert alert--error">
+          {formatCurrency(owed)} is due on this policy.{' '}
+          <a href={`#/payments?policy=${policy.policyNumber}`}>See the payments</a>
+        </p>
+      )}
+      {status === 'active' && expanded && <CoverageGaps cover={policy} />}
 
       {expanded && (
         <div className="grid grid--two">
@@ -328,6 +347,31 @@ function PolicyCard({
           onClick={() => navigate(`/policies/${policy.policyNumber}`)}
         >
           Policy schedule
+        </button>
+        {status === 'active' && (
+          <>
+            <button
+              type="button"
+              className="button button--secondary"
+              onClick={() => navigate(`/policies/${policy.policyNumber}/change`)}
+            >
+              Change cover
+            </button>
+            <button
+              type="button"
+              className="button button--secondary"
+              onClick={() => navigate(`/policies/${policy.policyNumber}/proof`)}
+            >
+              Proof of insurance
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          className="button button--secondary"
+          onClick={() => navigate(`/payments?policy=${policy.policyNumber}`)}
+        >
+          Payments
         </button>
         {status !== 'cancelled' && (
           <button
@@ -405,8 +449,12 @@ function PolicyCard({
           </p>
           <p className="field__help">
             {refundMessage(
-              cancellationRefund(policy, now, state.claims),
-              claimsInPeriod(policy, policy, state.claims).length > 0,
+              cancellationBalance(policy, now, state.claims),
+              policyPeriods(policy).some(
+                (period) =>
+                  new Date(period.endDate) > now &&
+                  claimsInPeriod(policy, period, state.claims).length > 0,
+              ),
             )}
           </p>
         </ConfirmPanel>
@@ -415,12 +463,20 @@ function PolicyCard({
   )
 }
 
-function refundMessage(refund: number, claimMade: boolean): string {
-  if (claimMade) {
-    return 'No refund is due because a claim has been made in this period of cover.'
+/** `balance` is what the customer owes, or is owed when it is below zero. */
+function refundMessage(balance: number, claimMade: boolean): string {
+  if (balance < 0) {
+    return `You will be refunded ${formatCurrency(-balance)} for the unused part of your cover.`
   }
-  return refund > 0
-    ? `You will be refunded ${formatCurrency(refund)} for the unused part of your cover.`
+  if (balance > 0) {
+    return `You will owe ${formatCurrency(balance)} for ${
+      claimMade
+        ? 'the rest of this period of cover, because a claim has been made in it.'
+        : 'the cover you have used and not yet paid for.'
+    }`
+  }
+  return claimMade
+    ? 'No refund is due because a claim has been made in this period of cover.'
     : 'No refund is due.'
 }
 
@@ -483,11 +539,12 @@ function QuoteCard({
 }: {
   quote: Quote
   status: QuoteStatus
-  onAccept: () => void
+  onAccept: (frequency: PaymentFrequency) => void
   onDiscard: () => void
 }) {
   const product = getProduct(quote.productId)
   const badge = quoteBadges[status]
+  const [frequency, setFrequency] = useState<PaymentFrequency>('annual')
 
   return (
     <article className="card record">
@@ -527,9 +584,25 @@ function QuoteCard({
           {product.name} is not on sale at the moment, so this quote cannot be bought.
         </p>
       )}
+      {status === 'open' && (
+        <div className="field field--inline">
+          <label htmlFor={`frequency-${quote.id}`}>How to pay</label>
+          <select
+            id={`frequency-${quote.id}`}
+            value={frequency}
+            onChange={(event) => setFrequency(event.target.value as PaymentFrequency)}
+          >
+            {(['annual', 'monthly'] as const).map((option) => (
+              <option key={option} value={option}>
+                {paymentFrequencyLabels[option]}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       <div className="button-row">
         {status === 'open' && (
-          <button type="button" className="button" onClick={onAccept}>
+          <button type="button" className="button" onClick={() => onAccept(frequency)}>
             Buy this policy
           </button>
         )}

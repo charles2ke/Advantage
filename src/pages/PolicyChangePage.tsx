@@ -1,0 +1,332 @@
+import { useState } from 'react'
+import { AdditionalPeopleFields } from '../components/AdditionalPeopleFields'
+import { AddressLookupField } from '../components/AddressLookupField'
+import { ConfirmPanel } from '../components/ConfirmPanel'
+import { CoverageGaps } from '../components/CoverageGaps'
+import { ErrorSummary } from '../components/ErrorSummary'
+import {
+  previewAdjustment,
+  validateAdjustment,
+  type AdjustmentPreview,
+  type PolicyAdjustment,
+} from '../domain/adjustments'
+import { getProduct } from '../domain/catalog'
+import { formatCurrency, formatDate, formatWholeCurrency } from '../domain/format'
+import { countPoliciesInForce, policyStatusOn } from '../domain/policies'
+import type { Policy } from '../domain/types'
+import { navigate } from '../router'
+import { newId, useApp } from '../state/AppContext'
+import { policyByNumber } from '../state/selectors'
+
+type Topic = 'address' | 'people' | 'cover'
+
+/** A guided change to a policy: choose what is changing, see the price, then confirm it. */
+export function PolicyChangePage({ policyNumber }: { policyNumber: string }) {
+  const { state } = useApp()
+  const policy = policyByNumber(state, policyNumber)
+  const active = policy && policyStatusOn(policy, new Date()) === 'active'
+
+  return (
+    <div className="page">
+      <button type="button" className="button button--ghost" onClick={() => navigate('/policies')}>
+        ← Back to your policies
+      </button>
+      <header className="page__header">
+        <h1>Change your cover</h1>
+        <p>
+          {policy
+            ? `${getProduct(policy.productId).name}, ${policy.policyNumber}`
+            : `We could not find policy ${policyNumber}.`}
+        </p>
+      </header>
+      {policy && !active && (
+        <div className="alert alert--error" role="alert">
+          Only an active policy can be changed.
+        </div>
+      )}
+      {policy && active && <ChangeForm policy={policy} />}
+    </div>
+  )
+}
+
+function ChangeForm({ policy }: { policy: Policy }) {
+  const { state, dispatch } = useApp()
+  const product = getProduct(policy.productId)
+  const [topic, setTopic] = useState<Topic | null>(null)
+  const [draft, setDraft] = useState<PolicyAdjustment>({})
+  const [errors, setErrors] = useState<string[]>([])
+  const [preview, setPreview] = useState<AdjustmentPreview | null>(null)
+  const [done, setDone] = useState<AdjustmentPreview | null>(null)
+  const sumInsured = draft.sumInsured ?? policy.sumInsured
+  const excess = draft.excess ?? policy.excess
+  const coverageIds = draft.coverageIds ?? policy.coverageIds
+  const people = draft.additionalPeople ?? policy.additionalPeople ?? []
+
+  const topics: { id: Topic; title: string; help: string }[] = [
+    { id: 'address', title: 'I am moving', help: 'Change the address and the answers that go with it.' },
+    ...(product.additionalPeople
+      ? [
+          {
+            id: 'people' as const,
+            title: `Add or remove a ${product.additionalPeople.label}`,
+            help: 'Change who is covered besides you.',
+          },
+        ]
+      : []),
+    {
+      id: 'cover',
+      title: 'Adjust how much I am covered for',
+      help: `Change the ${product.sumInsured.label.toLowerCase()}, the excess or the optional extras.`,
+    },
+  ]
+
+  function choose(next: Topic) {
+    setTopic(next)
+    setDraft({})
+    setErrors([])
+    setPreview(null)
+    setDone(null)
+  }
+
+  function update(patch: PolicyAdjustment) {
+    setDraft((current) => ({ ...current, ...patch }))
+    setPreview(null)
+  }
+
+  /** Checks the change and works out its price. Null when it cannot be made. */
+  function rate(now: Date): AdjustmentPreview | null {
+    const found = validateAdjustment(policy, draft, now, state.claims, state.settings)
+    setErrors(found)
+    return found.length > 0
+      ? null
+      : previewAdjustment(policy, draft, {
+          now,
+          settings: state.settings,
+          claims: state.claims,
+          existingPolicies: countPoliciesInForce(state.policies, now, policy.id),
+        })
+  }
+
+  function confirm() {
+    const now = new Date()
+    const latest = rate(now)
+    // A price that moved since it was shown, for example past midnight, is shown again first.
+    if (!latest || JSON.stringify(latest) !== JSON.stringify(preview)) {
+      setPreview(latest)
+      return
+    }
+    dispatch({
+      type: 'policy/adjusted',
+      id: newId(),
+      policyId: policy.id,
+      change: draft,
+      now: now.toISOString(),
+    })
+    setDone(latest)
+    setTopic(null)
+    setDraft({})
+    setPreview(null)
+  }
+
+  if (done) {
+    return (
+      <>
+        <div className="alert alert--success" role="status">
+          <strong>Your policy has been changed.</strong>
+          <p>
+            The new terms apply from {formatDate(done.effectiveDate)}. {amountMessage(done)}
+          </p>
+        </div>
+        <div className="button-row">
+          <button
+            type="button"
+            className="button"
+            onClick={() => navigate(`/policies/${policy.policyNumber}`)}
+          >
+            See the updated schedule
+          </button>
+          <button type="button" className="button button--secondary" onClick={() => setDone(null)}>
+            Make another change
+          </button>
+        </div>
+      </>
+    )
+  }
+
+  if (!topic) {
+    return (
+      <>
+        <h2>What is changing?</h2>
+        <div className="grid grid--products">
+          {topics.map((option) => (
+            <article className="card" key={option.id}>
+              <p className="field__help">{option.help}</p>
+              <button type="button" className="button" onClick={() => choose(option.id)}>
+                {option.title}
+              </button>
+            </article>
+          ))}
+        </div>
+        <CoverageGaps cover={policy} />
+      </>
+    )
+  }
+
+  return (
+    <div className="card">
+      <h2>{topics.find((option) => option.id === topic)?.title}</h2>
+      <ErrorSummary title="This change cannot be made yet" errors={errors} />
+      {topic === 'address' && (
+        <>
+          <AddressLookupField
+            value={draft.postcode ?? policy.holder.postcode}
+            onChange={(postcode) => update({ postcode })}
+          />
+          <p className="field__help">Check these answers are still right for the new address.</p>
+          {product.riskFactors.map((factor) => (
+            <div className="field" key={factor.id}>
+              <label htmlFor={`risk-${factor.id}`}>{factor.label}</label>
+              <select
+                id={`risk-${factor.id}`}
+                value={draft.riskAnswers?.[factor.id] ?? policy.riskAnswers[factor.id] ?? ''}
+                onChange={(event) =>
+                  update({ riskAnswers: { ...draft.riskAnswers, [factor.id]: event.target.value } })
+                }
+              >
+                {!policy.riskAnswers[factor.id] && <option value="">Please choose…</option>}
+                {factor.options.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ))}
+        </>
+      )}
+      {topic === 'people' && (
+        <AdditionalPeopleFields
+          product={product}
+          people={people}
+          onChange={(additionalPeople) => update({ additionalPeople })}
+        />
+      )}
+      {topic === 'cover' && (
+        <>
+          <div className="field">
+            <label htmlFor="sumInsured">{product.sumInsured.label}</label>
+            <input
+              id="sumInsured"
+              type="number"
+              min={product.sumInsured.min}
+              max={product.sumInsured.max}
+              step={product.sumInsured.step}
+              value={sumInsured}
+              onChange={(event) => update({ sumInsured: Number(event.target.value) })}
+            />
+          </div>
+          {product.excessOptions.length > 1 && (
+            <div className="field">
+              <label htmlFor="excess">Excess</label>
+              <select
+                id="excess"
+                value={excess}
+                onChange={(event) => update({ excess: Number(event.target.value) })}
+              >
+                {product.excessOptions.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {formatWholeCurrency(option.value)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          <fieldset>
+            <legend>Optional extras</legend>
+            {product.coverages.map((coverage) => (
+              <label className="checkbox-option" key={coverage.id}>
+                <input
+                  type="checkbox"
+                  checked={coverageIds.includes(coverage.id)}
+                  onChange={() =>
+                    update({
+                      coverageIds: coverageIds.includes(coverage.id)
+                        ? coverageIds.filter((id) => id !== coverage.id)
+                        : [...coverageIds, coverage.id],
+                    })
+                  }
+                />
+                <span>
+                  <strong>{coverage.name}</strong>
+                  <span className="checkbox-option__text"> — {coverage.description}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+        </>
+      )}
+      {preview ? (
+        <ConfirmPanel
+          label="Confirm the change"
+          actions={
+            <>
+              <button type="button" className="button" onClick={confirm}>
+                Confirm the change
+              </button>
+              <button
+                type="button"
+                className="button button--secondary"
+                onClick={() => setPreview(null)}
+              >
+                Keep editing
+              </button>
+            </>
+          }
+        >
+          <p>
+            <strong>From {formatDate(preview.effectiveDate)}</strong>
+          </p>
+          <ul>
+            {preview.changes.map((change) => (
+              <li key={change.label}>
+                {change.label}: {change.from} → {change.to}
+              </li>
+            ))}
+          </ul>
+          <p>
+            The yearly premium goes from {formatCurrency(preview.currentPremium.total)} to{' '}
+            {formatCurrency(preview.newPremium.total)}.
+          </p>
+          <p data-testid="change-amount">
+            <strong>{amountMessage(preview)}</strong>
+          </p>
+        </ConfirmPanel>
+      ) : (
+        <div className="button-row">
+          <button type="button" className="button" onClick={() => setPreview(rate(new Date()))}>
+            See what this costs
+          </button>
+          <button
+            type="button"
+            className="button button--secondary"
+            onClick={() => setTopic(null)}
+          >
+            Change something else
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function amountMessage({ amount, refundWithheld }: AdjustmentPreview): string {
+  if (amount > 0) {
+    return `You pay ${formatCurrency(amount)} more for the rest of your cover.`
+  }
+  if (amount < 0) {
+    return `You pay ${formatCurrency(-amount)} less for the rest of your cover.`
+  }
+  return refundWithheld
+    ? 'Nothing is returned, because a claim has been made in this period of cover.'
+    : 'There is nothing more to pay.'
+}

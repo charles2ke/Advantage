@@ -3,6 +3,9 @@ import { StatusBadge } from '../components/StatusBadge'
 import { getProduct } from '../domain/catalog'
 import { claimStatusLabels } from '../domain/claims'
 import { formatCurrency, formatDate, formatWholeCurrency } from '../domain/format'
+import { getMarket } from '../domain/markets'
+import { describePaymentPlan, paymentFrequencyLabels } from '../domain/payments'
+import { latestPeriod, policyPeriods } from '../domain/periods'
 import { policyStatusOn } from '../domain/policies'
 import { navigate } from '../router'
 import { useApp } from '../state/AppContext'
@@ -36,6 +39,9 @@ export function PolicySchedulePage({ policyNumber }: { policyNumber: string }) {
     policy.coverageIds.includes(coverage.id),
   )
   const claims = claimsForPolicy(state, policy.policyNumber)
+  const periods = policyPeriods(policy)
+  const billing = latestPeriod(policy).billing
+  const changes = periods.flatMap((period) => period.endorsements ?? [])
 
   return (
     <div className="page">
@@ -76,9 +82,17 @@ export function PolicySchedulePage({ policyNumber }: { policyNumber: string }) {
               <dd>{formatDate(policy.holder.dateOfBirth)}</dd>
             </div>
             <div>
-              <dt>Postcode</dt>
+              <dt>{getMarket(state.settings.market).postcodeLabel}</dt>
               <dd>{policy.holder.postcode}</dd>
             </div>
+            {policy.additionalPeople?.map((person) => (
+              <div key={`${person.fullName}-${person.dateOfBirth}`}>
+                <dt>Also covered</dt>
+                <dd>
+                  {person.fullName}, born {formatDate(person.dateOfBirth)}
+                </dd>
+              </div>
+            ))}
           </dl>
         </section>
 
@@ -147,8 +161,84 @@ export function PolicySchedulePage({ policyNumber }: { policyNumber: string }) {
         <section className="card">
           <h2>Premium</h2>
           <PremiumSummary premium={policy.premium} />
+          {billing && (
+            <p>
+              {paymentFrequencyLabels[billing.frequency]}: {describePaymentPlan(latestPeriod(policy))}.{' '}
+              <a className="no-print" href={`#/payments?policy=${policy.policyNumber}`}>
+                See the payments
+              </a>
+            </p>
+          )}
         </section>
       </div>
+
+      {changes.length > 0 && (
+        <section className="card section">
+          <h2>Changes made during the policy</h2>
+          <div className="table-wrapper">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th scope="col">Applies from</th>
+                  <th scope="col">Change</th>
+                  <th scope="col">Price difference</th>
+                </tr>
+              </thead>
+              <tbody>
+                {changes.map((endorsement, index) => (
+                  <tr key={`${endorsement.id}-${index}`}>
+                    <td>{formatDate(endorsement.effectiveDate)}</td>
+                    <td>
+                      <ul className="plain-list">
+                        {endorsement.changes.map((change) => (
+                          <li key={change.label}>
+                            {change.label}: {change.from} → {change.to}
+                          </li>
+                        ))}
+                      </ul>
+                    </td>
+                    <td>{formatCurrency(endorsement.adjustment)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {periods.length > 1 && (
+        <section className="card section">
+          <h2>Periods of cover</h2>
+          <p className="field__help">
+            You can still claim for something that happened in an earlier period, on the terms of
+            that period.
+          </p>
+          <div className="table-wrapper">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th scope="col">Period</th>
+                  <th scope="col">{product.sumInsured.label}</th>
+                  <th scope="col">Excess</th>
+                  <th scope="col">Premium</th>
+                </tr>
+              </thead>
+              <tbody>
+                {periods.map((period) => (
+                  <tr key={period.startDate}>
+                    <td>
+                      {formatDate(period.startDate)} – {formatDate(period.endDate)}
+                    </td>
+                    <td>{formatWholeCurrency(period.sumInsured)}</td>
+                    <td>{formatWholeCurrency(period.excess)}</td>
+                    <td>{formatCurrency(period.premium.total)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       <section className="card">
         <h2>Claims</h2>

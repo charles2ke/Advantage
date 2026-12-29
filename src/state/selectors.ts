@@ -1,5 +1,6 @@
 import { countPoliciesInForce, rateRenewal } from '../domain/policies'
-import type { Applicant, Claim, Policy, PremiumBreakdown } from '../domain/types'
+import { notificationsOn, type Notification } from '../domain/notifications'
+import type { Applicant, Claim, Policy, PremiumBreakdown, Quote } from '../domain/types'
 import type { AppState } from './storage'
 
 /**
@@ -82,4 +83,16 @@ export function claimsForPolicy(state: AppState, policyNumber: string): Claim[] 
     return groups
   })
   return index.get(policyNumber) ?? []
+}
+
+/** Quotes that have not been bought. */
+export function savedQuotes(state: AppState): Quote[] {
+  return state.quotes.filter((quote) => !policyForQuote(state, quote.reference))
+}
+
+/** What the customer should know about and has not dismissed. */
+export function activeNotifications(state: AppState, on: Date): Notification[] {
+  return notificationsOn(state, on).filter(
+    (notification) => !state.dismissedNotifications.includes(notification.id),
+  )
 }

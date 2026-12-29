@@ -2,14 +2,22 @@ import { useEffect } from 'react'
 import { useRoute } from './router'
 import { AccountPage } from './pages/AccountPage'
 import { AdminPage } from './pages/AdminPage'
+import { AssistantPage } from './pages/AssistantPage'
 import { ClaimsPage } from './pages/ClaimsPage'
+import { ComparePage } from './pages/ComparePage'
 import { HomePage } from './pages/HomePage'
+import { NotificationsPage } from './pages/NotificationsPage'
+import { PaymentsPage } from './pages/PaymentsPage'
 import { PoliciesPage } from './pages/PoliciesPage'
+import { PolicyChangePage } from './pages/PolicyChangePage'
 import { PolicySchedulePage } from './pages/PolicySchedulePage'
+import { ProofPage } from './pages/ProofPage'
 import { QuotePage } from './pages/QuotePage'
 import { UnlockPage } from './pages/UnlockPage'
 import { useAccount } from './state/AccountContext'
 import { useApp } from './state/AppContext'
+import { useRemote } from './state/RemoteContext'
+import { activeNotifications } from './state/selectors'
 import { useTheme } from './theme'
 
 const navItems = [
@@ -17,6 +25,8 @@ const navItems = [
   { path: '/quote', label: 'Get a quote' },
   { path: '/policies', label: 'Policies' },
   { path: '/claims', label: 'Claims' },
+  { path: '/alerts', label: 'Alerts' },
+  { path: '/assistant', label: 'Assistant' },
   { path: '/admin', label: 'Admin' },
   { path: '/account', label: 'Account' },
 ]
@@ -26,8 +36,17 @@ const pageTitles: Record<string, string> = {
   quote: 'Get a quote',
   policies: 'Your policies',
   claims: 'Claims',
+  payments: 'Payments',
+  alerts: 'Alerts',
+  compare: 'Compare quotes',
+  assistant: 'Assistant',
   admin: 'Admin portal',
   account: 'Your account',
+}
+
+const policyPageTitles: Record<string, string> = {
+  change: 'Change your cover',
+  proof: 'Proof of insurance',
 }
 
 function isCurrent(navPath: string, segments: string[]): boolean {
@@ -36,17 +55,19 @@ function isCurrent(navPath: string, segments: string[]): boolean {
 }
 
 export function App() {
-  const { path, segments } = useRoute()
+  const { path, segments, query } = useRoute()
   const { state, saveFailed } = useApp()
   const { status } = useAccount()
-  const locked = status === 'locked'
+  const { session, problem, dismissProblem } = useRemote()
+  const locked = status === 'locked' && !session
+  const alertCount = activeNotifications(state, new Date()).length
   const { theme, toggleTheme } = useTheme()
   const section = segments[0] ?? ''
 
   const pageTitle = locked
     ? 'Unlock your data'
     : section === 'policies' && segments[1]
-      ? `Policy schedule ${segments[1]}`
+      ? `${policyPageTitles[segments[2]] ?? 'Policy schedule'} ${segments[1]}`
       : (pageTitles[section] ?? 'Page not found')
 
   useEffect(() => {
@@ -75,13 +96,43 @@ export function App() {
       page = <QuotePage productId={segments[1]} />
       break
     case 'policies':
-      page = segments[1] ? <PolicySchedulePage policyNumber={segments[1]} /> : <PoliciesPage />
+      if (!segments[1]) {
+        page = <PoliciesPage />
+      } else if (segments[2] === 'change') {
+        page = <PolicyChangePage key={segments[1]} policyNumber={segments[1]} />
+      } else if (segments[2] === 'proof') {
+        page = <ProofPage policyNumber={segments[1]} />
+      } else {
+        page = <PolicySchedulePage policyNumber={segments[1]} />
+      }
       break
     case 'claims':
       page = <ClaimsPage />
       break
     case 'admin':
-      page = <AdminPage />
+      page = session ? (
+        <div className="page">
+          <h1>Admin portal</h1>
+          <p>
+            The settings of an online account are managed by whoever runs the server, not from this
+            page.
+          </p>
+        </div>
+      ) : (
+        <AdminPage />
+      )
+      break
+    case 'payments':
+      page = <PaymentsPage policyNumber={query.get('policy') ?? undefined} />
+      break
+    case 'alerts':
+      page = <NotificationsPage />
+      break
+    case 'compare':
+      page = <ComparePage />
+      break
+    case 'assistant':
+      page = <AssistantPage />
       break
     case 'account':
       page = <AccountPage />
@@ -119,7 +170,7 @@ export function App() {
           </a>
           {!locked && (
             <nav className="nav" aria-label="Main">
-              {navItems.map((item) => (
+              {navItems.filter((item) => !session || item.path !== '/admin').map((item) => (
                 <a
                   key={item.path}
                   className="nav__link"
@@ -130,6 +181,7 @@ export function App() {
                   {item.path === '/policies' && state.policies.length > 0
                     ? ` (${state.policies.length})`
                     : ''}
+                  {item.path === '/alerts' && alertCount > 0 ? ` (${alertCount})` : ''}
                 </a>
               ))}
             </nav>
@@ -175,6 +227,19 @@ export function App() {
               Storage may be full or switched off, so they will be lost when this page is closed.{' '}
               <a href="#/admin">Download a backup</a> to keep a copy.
             </p>
+          </div>
+        )}
+        {problem && (
+          <div className="alert alert--error save-warning" role="alert">
+            <strong>Your online account needs attention.</strong>
+            <p>{problem}</p>
+            <button
+              type="button"
+              className="button button--secondary button--small"
+              onClick={dismissProblem}
+            >
+              Dismiss
+            </button>
           </div>
         )}
         {page}

@@ -1,6 +1,6 @@
 import { getProduct } from './catalog'
 import { defaultSettings, isProductEnabled, postcodeError, type PlatformSettings } from './settings'
-import type { Applicant, PremiumBreakdown, Product, Quote, QuoteInput } from './types'
+import type { Applicant, NamedPerson, PremiumBreakdown, Product, Quote, QuoteInput } from './types'
 
 /*
  * The constants below are the shipped defaults. They are the fallback whenever
@@ -164,6 +164,37 @@ export function validateApplicant(
   return errors
 }
 
+/** Checks the people covered besides the policyholder, such as named drivers. */
+export function validateAdditionalPeople(
+  product: Product,
+  people: NamedPerson[],
+  now: Date = new Date(),
+): string[] {
+  const rules = product.additionalPeople
+  if (people.length === 0) {
+    return []
+  }
+  if (!rules) {
+    return [`${product.name} covers the policyholder only.`]
+  }
+  const errors: string[] = []
+  if (people.length > rules.max) {
+    errors.push(`You can add no more than ${rules.max} ${rules.label}${rules.max === 1 ? '' : 's'}.`)
+  }
+  for (const person of people) {
+    const age = calculateAge(person.dateOfBirth, now)
+    if (!person.fullName.trim()) {
+      errors.push(`Enter the name of each ${rules.label}.`)
+    }
+    if (Number.isNaN(age) || age < 0 || age > 120) {
+      errors.push(`Enter a valid date of birth for each ${rules.label}.`)
+    } else if (age < rules.minAge) {
+      errors.push(`A ${rules.label} must be at least ${rules.minAge} years old.`)
+    }
+  }
+  return [...new Set(errors)]
+}
+
 export function validateQuoteInput(
   input: QuoteInput,
   now: Date = new Date(),
@@ -187,6 +218,8 @@ export function validateQuoteInput(
       errors.push(`Answer the question: ${factor.label}`)
     }
   }
+
+  errors.push(...validateAdditionalPeople(product, input.additionalPeople ?? [], now))
 
   return errors
 }

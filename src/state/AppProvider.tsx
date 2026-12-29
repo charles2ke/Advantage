@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import { setFormatLocale } from '../domain/format'
+import { getMarket } from '../domain/markets'
 import { AccountContext, type AccountContextValue } from './AccountContext'
 import { AppContext } from './AppContext'
 import { appReducer } from './appReducer'
@@ -449,6 +451,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }),
     [],
   )
+
+  // Set while rendering, so that every page below writes dates and amounts for the market.
+  setFormatLocale(getMarket(state.settings.market).locale)
 
   return (
     <AccountContext.Provider value={accountValue}>

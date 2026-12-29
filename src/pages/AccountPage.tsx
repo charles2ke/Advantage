@@ -4,6 +4,7 @@ import { ErrorSummary } from '../components/ErrorSummary'
 import { formatDate } from '../domain/format'
 import { useAccount } from '../state/AccountContext'
 import { useApp } from '../state/AppContext'
+import { useRemote } from '../state/RemoteContext'
 import { savedApplicant } from '../state/selectors'
 import {
   isPasskeySupported,
@@ -11,6 +12,7 @@ import {
   newPasswordProblems,
   passwordProblems,
 } from '../state/vault'
+import { OnlineAccount, OnlineSignIn } from './OnlineAccount'
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : 'Something went wrong. Try again.'
@@ -19,7 +21,19 @@ function message(error: unknown): string {
 /** Create an account to encrypt the data, then manage passkeys, locking and deletion. */
 export function AccountPage() {
   const { status } = useAccount()
+  const { session } = useRemote()
   const [created, setCreated] = useState<{ filesEncrypted: boolean } | null>(null)
+
+  if (session) {
+    return (
+      <section className="page account">
+        <header className="page__header">
+          <h1>Your account</h1>
+        </header>
+        <OnlineAccount />
+      </section>
+    )
+  }
 
   return (
     <section className="page account">
@@ -35,6 +49,7 @@ export function AccountPage() {
       ) : (
         <CreateAccount onCreated={(filesEncrypted) => setCreated({ filesEncrypted })} />
       )}
+      <OnlineSignIn />
     </section>
   )
 }
