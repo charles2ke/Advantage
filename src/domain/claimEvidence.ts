@@ -367,6 +367,29 @@ function contentText(content: string): string {
   return text
 }
 
+/** The streams in a PDF with the dictionary that describes each of them. */
+function* pdfStreams(
+  raw: string,
+): Generator<{ dictionary: string; start: number; end: number; isImage: boolean }> {
+  const streamStart = /\bstream\r?\n/g
+  for (let match = streamStart.exec(raw); match; match = streamStart.exec(raw)) {
+    const start = match.index + match[0].length
+    const end = raw.indexOf('endstream', start)
+    if (end < 0) {
+      break
+    }
+    const header = raw.slice(Math.max(0, match.index - 1000), match.index)
+    const dictionary = header.slice(header.lastIndexOf(' obj') + 1)
+    streamStart.lastIndex = end
+    yield {
+      dictionary,
+      start,
+      end,
+      isImage: /\/Subtype\s*\/Image(?=[\s\0/<>[\](){}%]|$)/.test(dictionary),
+    }
+  }
+}
+
 /**
  * Best-effort text from a PDF. Text drawn with standard fonts in plain or
  * deflate-compressed content streams can be read; scanned documents and
@@ -376,17 +399,11 @@ export async function readPdfText(bytes: Uint8Array): Promise<string> {
   const raw = latin1(bytes)
   const pages: string[] = []
   let budget = MAX_PDF_TEXT_BYTES
-  const streamStart = /\bstream\r?\n/g
-  for (let match = streamStart.exec(raw); match && budget > 0; match = streamStart.exec(raw)) {
-    const start = match.index + match[0].length
-    const end = raw.indexOf('endstream', start)
-    if (end < 0) {
+  for (const { dictionary, start, end, isImage } of pdfStreams(raw)) {
+    if (budget <= 0) {
       break
     }
-    const header = raw.slice(Math.max(0, match.index - 1000), match.index)
-    const dictionary = header.slice(header.lastIndexOf(' obj') + 1)
-    streamStart.lastIndex = end
-    if (/\/Subtype\s*\/Image(?=[\s\0/<>[\](){}%]|$)/.test(dictionary)) {
+    if (isImage) {
       continue
     }
     let content: string
@@ -408,6 +425,34 @@ export async function readPdfText(bytes: Uint8Array): Promise<string> {
   return pages.join('\n')
 }
 
+/** Most pages of a scanned document that are read, to keep the wait reasonable. */
+const MAX_SCANNED_PAGES = 5
+
+/**
+ * The page images of a scanned PDF. Only JPEG images are found, which is what
+ * most scanners and phone apps write; fax-style and other encodings are not.
+ */
+export function pdfPageImages(bytes: Uint8Array<ArrayBuffer>): Blob[] {
+  const images: Blob[] = []
+  for (const { dictionary, start, end, isImage } of pdfStreams(latin1(bytes))) {
+    if (
+      isImage &&
+      /\/Filter\s*(\[\s*)?\/DCTDecode/.test(dictionary) &&
+      bytes[start] === 0xff &&
+      bytes[start + 1] === 0xd8
+    ) {
+      images.push(new Blob([bytes.subarray(start, end)], { type: 'image/jpeg' }))
+      if (images.length === MAX_SCANNED_PAGES) {
+        break
+      }
+    }
+  }
+  return images
+}
+
+/** Reads the writing in an image. Gives no text when there is none it is sure of. */
+export type TextRecogniser = (image: Blob) => Promise<string>
+
 function hasExtension(name: string, extensions: string[]): boolean {
   const lower = name.toLowerCase()
   return extensions.some((extension) => lower.endsWith(extension))
@@ -415,21 +460,40 @@ function hasExtension(name: string, extensions: string[]): boolean {
 
 /**
  * Reads what it can from a photo or document added to a claim: the text of
- * text files and PDFs, or the date a JPEG photo was taken. Files that cannot
- * be read give no details.
+ * text files and PDFs, the writing in photos and scanned PDFs when there is a
+ * recogniser, or the date a JPEG photo was taken. Files that cannot be read
+ * give no details.
  */
-export async function readClaimFile(file: File, policyNumbers: string[]): Promise<ClaimDetails> {
+export async function readClaimFile(
+  file: File,
+  policyNumbers: string[],
+  recognise?: TextRecogniser,
+): Promise<ClaimDetails> {
   if (file.size > MAX_ATTACHMENT_BYTES) {
     return {}
   }
+  let details: ClaimDetails = {}
   try {
     if (file.type === 'application/pdf' || hasExtension(file.name, ['.pdf'])) {
-      const text = await readPdfText(new Uint8Array(await file.arrayBuffer()))
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      let text = await readPdfText(bytes)
+      if (!text.trim() && recognise) {
+        const pages: string[] = []
+        for (const image of pdfPageImages(bytes)) {
+          pages.push(await recognise(image))
+        }
+        text = pages.join('\n')
+      }
       return extractClaimDetails(text, policyNumbers)
     }
-    if (file.type === 'image/jpeg' || hasExtension(file.name, ['.jpg', '.jpeg'])) {
-      const incidentDate = readPhotoDate(await file.arrayBuffer())
-      return incidentDate ? { incidentDate } : {}
+    const isJpeg = file.type === 'image/jpeg' || hasExtension(file.name, ['.jpg', '.jpeg'])
+    if (isJpeg || file.type.startsWith('image/')) {
+      const incidentDate = isJpeg ? readPhotoDate(await file.arrayBuffer()) : undefined
+      details = incidentDate ? { incidentDate } : {}
+      // A date written in the photo, as on a report, is better than the day it was photographed.
+      return recognise
+        ? { ...details, ...extractClaimDetails(await recognise(file), policyNumbers) }
+        : details
     }
     if (
       file.type.startsWith('text/') ||
@@ -439,7 +503,7 @@ export async function readClaimFile(file: File, policyNumbers: string[]): Promis
       return extractClaimDetails(await file.text(), policyNumbers)
     }
   } catch {
-    // An unreadable file is still attached; it just fills nothing in.
+    // An unreadable file is still attached; it just fills nothing more in.
   }
-  return {}
+  return details
 }

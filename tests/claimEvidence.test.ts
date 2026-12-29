@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   extractClaimDetails,
   findDate,
+  pdfPageImages,
   readClaimFile,
   readPdfText,
   readPhotoDate,
@@ -242,6 +243,39 @@ describe('readClaimFile', () => {
       policyNumber: 'ADV-AUTO-000001',
       incidentDate: '2026-05-20',
       amountClaimed: 9999,
+    })
+  })
+
+  it('reads the writing in a photo, falling back to the day it was taken', async () => {
+    const photo = new File([jpegWithExif('2026:05:20 14:32:00')], 'report.jpg', { type: 'image/jpeg' })
+    const report = async () => 'Date of incident: 14/05/2026\nTotal: £320.50'
+
+    expect(await readClaimFile(photo, policies, report)).toEqual({
+      incidentDate: '2026-05-14',
+      amountClaimed: 320.5,
+    })
+    expect(await readClaimFile(photo, policies, async () => '')).toEqual({ incidentDate: '2026-05-20' })
+    // A recogniser that fails must not lose what was already read.
+    const failing = () => Promise.reject(new Error('No recogniser'))
+    expect(await readClaimFile(photo, policies, failing)).toEqual({ incidentDate: '2026-05-20' })
+  })
+
+  it('reads the page images of a scanned PDF, but not of one with text', async () => {
+    const scan = (content: string) =>
+      new Uint8Array(
+        Buffer.concat([
+          Buffer.from('%PDF-1.4\n1 0 obj\n<< /Subtype /Image /Filter [ /DCTDecode ] >>\nstream\n'),
+          Buffer.from(jpegWithExif('2026:05:20 14:32:00')),
+          Buffer.from(`\nendstream\nendobj\n2 0 obj\n<< /Length 9 >>\nstream\n${content}\nendstream\nendobj`),
+        ]),
+      )
+    expect(pdfPageImages(scan('q Q'))).toHaveLength(1)
+    const recognise = async () => 'Total: 1250'
+    const asFile = (content: string) => new File([scan(content)], 'scan.pdf', { type: 'application/pdf' })
+
+    expect(await readClaimFile(asFile('q Q'), policies, recognise)).toEqual({ amountClaimed: 1250 })
+    expect(await readClaimFile(asFile('BT (Total: 99) Tj ET'), policies, recognise)).toEqual({
+      amountClaimed: 99,
     })
   })
 })

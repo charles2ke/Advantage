@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { ConfirmPanel } from '../components/ConfirmPanel'
 import { products } from '../domain/catalog'
+import { downloadBlob } from '../download'
 import { formatCount, formatCurrency, formatDate } from '../domain/format'
 import {
   defaultSettings,
@@ -9,9 +10,10 @@ import {
   type PlatformSettings,
 } from '../domain/settings'
 import { integrationCatalog, type IntegrationId } from '../integrations/catalog'
-import type { ProductId } from '../domain/types'
+import type { Claim, ProductId } from '../domain/types'
 import { useApp } from '../state/AppContext'
 import { backupFileName, createBackup, readBackup, type BackupSummary } from '../state/backup'
+import { useEvidence } from '../state/EvidenceContext'
 import { browserStorage, discardUnreadable, type AppState } from '../state/storage'
 
 /** Browsers keep about 5 MB for each site, so a larger file could never be restored. */
@@ -44,6 +46,8 @@ function fromPercent(value: string): number {
 
 export function AdminPage() {
   const { state, dispatch } = useApp()
+  const { keepOnly } = useEvidence()
+  const [filesLeft, setFilesLeft] = useState(false)
   const [draft, setDraft] = useState<PlatformSettings>(state.settings)
   const [errors, setErrors] = useState<string[]>([])
   const [saved, setSaved] = useState(false)
@@ -133,6 +137,14 @@ export function AdminPage() {
     setRestore((current) => (current?.step === 'restored' ? null : current))
   }
 
+  /** Deletes the stored claim files that no claim refers to any more. */
+  function dropFiles(claims: Claim[]) {
+    setFilesLeft(false)
+    keepOnly(
+      claims.flatMap((claim) => (claim.attachments ?? []).flatMap(({ id }) => (id ? [id] : []))),
+    ).catch(() => setFilesLeft(true))
+  }
+
   function clearData() {
     try {
       const storage = browserStorage()
@@ -143,23 +155,17 @@ export function AdminPage() {
       setRecoveryClearFailed(true)
     }
     dispatch({ type: 'state/reset' })
+    dropFiles([])
     setConfirmingReset(false)
     setRestore(null)
   }
 
   function downloadBackup() {
     const now = new Date()
-    const url = URL.createObjectURL(
+    downloadBlob(
       new Blob([createBackup(state, now)], { type: 'application/json' }),
+      backupFileName(state.settings.brandName, now),
     )
-    const link = document.createElement('a')
-    link.href = url
-    link.download = backupFileName(state.settings.brandName, now)
-    document.body.append(link)
-    link.click()
-    link.remove()
-    // Some browsers read the file after the click has returned, so the URL is kept for a while.
-    window.setTimeout(() => URL.revokeObjectURL(url), 40_000)
   }
 
   async function chooseBackup(event: ChangeEvent<HTMLInputElement>) {
@@ -196,6 +202,7 @@ export function AdminPage() {
 
   function restoreBackup(restored: AppState) {
     dispatch({ type: 'state/replaced', state: restored })
+    dropFiles(restored.claims)
     setDraft(restored.settings)
     setErrors([])
     setSaved(false)
@@ -477,7 +484,8 @@ export function AdminPage() {
             <p className="field__help">
               Everything is stored in this browser only. Download a backup to keep a copy of the
               quotes, policies, claims and settings, or restore one to move the platform to another
-              browser. Backup files are not encrypted, so keep them somewhere safe.
+              browser. The photos and documents added to claims are not in the file, only their
+              details. Backup files are not encrypted, so keep them somewhere safe.
             </p>
             <div className="button-row">
               <button type="button" className="button" onClick={downloadBackup}>
@@ -557,9 +565,15 @@ export function AdminPage() {
           <section className="card">
             <h3>Clear data</h3>
             <p className="field__help">
-              Clearing the data removes every quote, policy and claim stored in this browser. The
-              platform settings above are kept.
+              Clearing the data removes every quote, policy, claim and claim file stored in this
+              browser. The platform settings above are kept.
             </p>
+            {filesLeft && (
+              <div className="alert alert--error" role="alert">
+                Files from earlier claims could not be removed. Clear this site's browser storage to
+                remove them.
+              </div>
+            )}
             {recoveryClearFailed && (
               <div className="alert alert--error" role="alert">
                 The unreadable recovery copy could not be removed. Clear this site's browser storage

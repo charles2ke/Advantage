@@ -1268,3 +1268,28 @@ legend {
   border: 1px solid var(--line);
   border-radius: 8px;
 }
+
+.recovery-key {
+  display: block;
+  padding: 0.75rem 1rem;
+  border: 1px dashed var(--brand);
+  border-radius: 8px;
+  background: var(--brand-soft);
+  color: var(--ink);
+  font-size: 1.05rem;
+  letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
+}
+
+.evidence-preview {
+  margin: 1rem 0 0;
+}
+
+.evidence-preview img {
+  display: block;
+  max-width: 100%;
+  max-height: 24rem;
+  margin-bottom: 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
