@@ -4,13 +4,15 @@ import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useApp } from '../src/state/AppContext'
 import { useEvidence } from '../src/state/EvidenceContext'
-import { appReducer } from '../src/state/appReducer'
+import { appReducer, type AppAction } from '../src/state/appReducer'
 import { RemoteAppProvider } from '../src/state/RemoteAppProvider'
 import { usePendingEvidence } from '../src/state/pendingEvidence'
 import { RemoteError } from '../src/state/remote'
 import { emptyState } from '../src/state/storage'
 import { NotificationsPage } from '../src/pages/NotificationsPage'
 import { MS_PER_DAY } from '../src/domain/dates'
+import { cancellationBalance } from '../src/domain/policies'
+import { previewAdjustment } from '../src/domain/adjustments'
 
 const remote = vi.hoisted(() => ({
   fetchState: vi.fn(),
@@ -246,6 +248,42 @@ function PendingClaimHarness() {
   )
 }
 
+function CancellationHarness({ action }: { action: AppAction }) {
+  const { state, dispatchAndWait } = useApp()
+  const [result, setResult] = useState('idle')
+  return (
+    <>
+      <output data-testid="policy-status">{state.policies[0]?.status}</output>
+      <output data-testid="cancellation-result">{result}</output>
+      <button type="button" onClick={() => {
+        setResult('waiting')
+        void dispatchAndWait(action).then(
+          () => setResult('acknowledged'),
+          () => setResult('rejected'),
+        )
+      }}>Confirm cancellation</button>
+    </>
+  )
+}
+
+function AdjustmentHarness({ action }: { action: AppAction }) {
+  const { state, dispatchAndWait } = useApp()
+  const [result, setResult] = useState('idle')
+  return (
+    <>
+      <output data-testid="policy-sum-insured">{state.policies[0]?.sumInsured}</output>
+      <output data-testid="adjustment-result">{result}</output>
+      <button type="button" onClick={() => {
+        setResult('waiting')
+        void dispatchAndWait(action).then(
+          () => setResult('acknowledged'),
+          () => setResult('rejected'),
+        )
+      }}>Confirm adjustment</button>
+    </>
+  )
+}
+
 afterEach(() => {
   cleanup()
   remote.fetchState.mockReset()
@@ -254,6 +292,89 @@ afterEach(() => {
 })
 
 describe('remote records', () => {
+  it.each(['clock', 'claim'] as const)(
+    'submits a server-approved cancellation despite a stale local %s',
+    async (difference) => {
+      const user = userEvent.setup()
+      const quoted = appReducer(emptyState, {
+        type: 'quote/created', id: 'quote-1', input: quoteInput, now: '2026-01-01T00:00:00.000Z',
+      })
+      const serverBefore = appReducer(quoted, {
+        type: 'quote/accepted', id: 'policy-1', quoteId: 'quote-1', now: '2026-01-01T00:00:00.000Z',
+      })
+      const serverNow = '2026-02-11T00:00:00.000Z'
+      const localBefore = difference === 'claim'
+        ? appReducer(serverBefore, {
+            type: 'claim/created', id: 'claim-1',
+            input: {
+              policyNumber: serverBefore.policies[0].policyNumber,
+              incidentDate: '2026-02-01',
+              description: 'The car was damaged in a collision on the road.',
+              amountClaimed: 500,
+            },
+            now: serverNow,
+          })
+        : serverBefore
+      if (difference === 'claim') expect(localBefore.claims).toHaveLength(1)
+      const agreedBalance = cancellationBalance(serverBefore.policies[0], new Date(serverNow), serverBefore.claims)
+      const action: AppAction = {
+        type: 'policy/cancelled', policyId: 'policy-1',
+        now: difference === 'clock' ? '2026-03-11T00:00:00.000Z' : serverNow,
+        agreedBalance,
+      }
+      expect(appReducer(localBefore, action)).toBe(localBefore)
+      const serverAfter = appReducer(serverBefore, { ...action, now: serverNow })
+      expect(serverAfter.policies[0].status).toBe('cancelled')
+      let acknowledge!: () => void
+      remote.sendAction.mockReturnValue(new Promise<void>((resolve) => { acknowledge = resolve }))
+      remote.fetchState.mockResolvedValueOnce(localBefore).mockResolvedValueOnce(serverAfter)
+      render(
+        <RemoteAppProvider session={session} runInOrder={(request) => request()} onExpired={vi.fn()} onSignOut={vi.fn()} onProblem={vi.fn()}>
+          <CancellationHarness action={action} />
+        </RemoteAppProvider>,
+      )
+      await user.click(await screen.findByRole('button', { name: 'Confirm cancellation' }))
+      expect(remote.sendAction).toHaveBeenCalledWith(session, {
+        method: 'POST',
+        path: `/policies/${serverBefore.policies[0].policyNumber}/cancel`,
+        json: { agreedBalance },
+      })
+      expect(screen.getByTestId('policy-status')).toHaveTextContent('active')
+      expect(screen.getByTestId('cancellation-result')).toHaveTextContent('waiting')
+      acknowledge()
+      await waitFor(() => expect(screen.getByTestId('cancellation-result')).toHaveTextContent('acknowledged'))
+      expect(screen.getByTestId('policy-status')).toHaveTextContent('cancelled')
+    },
+  )
+
+  it('reports a server-rejected cancellation without changing the displayed policy', async () => {
+    const user = userEvent.setup()
+    const quoted = appReducer(emptyState, {
+      type: 'quote/created', id: 'quote-1', input: quoteInput, now: '2026-01-01T00:00:00.000Z',
+    })
+    const initial = appReducer(quoted, {
+      type: 'quote/accepted', id: 'policy-1', quoteId: 'quote-1', now: '2026-01-01T00:00:00.000Z',
+    })
+    const action: AppAction = {
+      type: 'policy/cancelled', policyId: 'policy-1', now: '2026-03-11T00:00:00.000Z',
+      agreedBalance: cancellationBalance(initial.policies[0], new Date('2026-02-11T00:00:00.000Z')),
+    }
+    expect(appReducer(initial, action)).toBe(initial)
+    remote.fetchState.mockResolvedValue(initial)
+    remote.sendAction.mockRejectedValue(new RemoteError(422, 'Preview cancellation again.'))
+    const onProblem = vi.fn()
+    render(
+      <RemoteAppProvider session={session} runInOrder={(request) => request()} onExpired={vi.fn()} onSignOut={vi.fn()} onProblem={onProblem}>
+        <CancellationHarness action={action} />
+      </RemoteAppProvider>,
+    )
+    await user.click(await screen.findByRole('button', { name: 'Confirm cancellation' }))
+    await waitFor(() => expect(screen.getByTestId('cancellation-result')).toHaveTextContent('rejected'))
+    expect(remote.sendAction).toHaveBeenCalledOnce()
+    expect(onProblem).toHaveBeenCalledWith('Preview cancellation again.')
+    expect(screen.getByTestId('policy-status')).toHaveTextContent('active')
+  })
+
   it('waits for each dismiss-all batch and permits retry after a failed batch', async () => {
     let serverState = Array.from({ length: 205 }, (_, index) => index).reduce(
       (state, index) => appReducer(state, {
@@ -583,6 +704,73 @@ describe('remote records', () => {
     await waitFor(() =>
       expect(screen.getByTestId('acknowledgement')).toHaveTextContent('acknowledged'),
     )
+  })
+
+  it('submits a server-valid adjustment despite a stale local premium', async () => {
+    const user = userEvent.setup()
+    const quoted = appReducer(emptyState, {
+      type: 'quote/created',
+      id: 'quote-1',
+      input: quoteInput,
+      now: '2026-01-01T00:00:00.000Z',
+    })
+    const serverBefore = appReducer(quoted, {
+      type: 'quote/accepted',
+      id: 'policy-1',
+      quoteId: 'quote-1',
+      now: '2026-01-01T00:00:00.000Z',
+    })
+    const localBefore = {
+      ...serverBefore,
+      policies: serverBefore.policies.map((policy) => ({
+        ...policy,
+        premium: { ...policy.premium, total: 1, monthly: 1 },
+      })),
+    }
+    const now = '2026-03-01T09:30:00.000Z'
+    const change = { sumInsured: 2000 }
+    const agreedPreview = previewAdjustment(serverBefore.policies[0], change, {
+      now: new Date(now),
+      settings: serverBefore.settings,
+      claims: serverBefore.claims,
+      existingPolicies: 0,
+    })
+    const action: AppAction = {
+      type: 'policy/adjusted',
+      id: 'change-1',
+      policyId: 'policy-1',
+      change,
+      now,
+      agreedPreview,
+    }
+    expect(appReducer(localBefore, action)).toBe(localBefore)
+    const serverAfter = appReducer(serverBefore, action)
+    expect(serverAfter.policies[0].sumInsured).toBe(2000)
+    remote.fetchState.mockResolvedValueOnce(localBefore).mockResolvedValueOnce(serverAfter)
+    remote.sendAction.mockResolvedValue(undefined)
+
+    render(
+      <RemoteAppProvider
+        session={session}
+        runInOrder={(request) => request()}
+        onExpired={vi.fn()}
+        onSignOut={vi.fn()}
+        onProblem={vi.fn()}
+      >
+        <AdjustmentHarness action={action} />
+      </RemoteAppProvider>,
+    )
+    await user.click(await screen.findByRole('button', { name: 'Confirm adjustment' }))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('adjustment-result')).toHaveTextContent('acknowledged'),
+    )
+    expect(remote.sendAction).toHaveBeenCalledWith(session, {
+      method: 'POST',
+      path: `/policies/${serverBefore.policies[0].policyNumber}/adjustments`,
+      json: { ...change, id: 'change-1', agreedPreview },
+    })
+    expect(screen.getByTestId('policy-sum-insured')).toHaveTextContent('2000')
   })
 
   it('preserves an acknowledged write when a later mutation fails and its refresh is stale', async () => {

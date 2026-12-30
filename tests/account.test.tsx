@@ -1,10 +1,12 @@
 import 'fake-indexeddb/auto'
+import { useState } from 'react'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../src/App'
 import type { QuoteInput } from '../src/domain/types'
 import { useAccount } from '../src/state/AccountContext'
+import { useApp } from '../src/state/AppContext'
 import { appReducer } from '../src/state/appReducer'
 import { AppProvider } from '../src/state/AppProvider'
 import { useEvidence } from '../src/state/EvidenceContext'
@@ -18,6 +20,7 @@ const hooks = vi.hoisted(() => ({
   whileEncrypting: undefined as (() => Promise<void>) | undefined,
   whileDecrypting: undefined as (() => Promise<void>) | undefined,
   whileIssuingRecovery: undefined as (() => Promise<void>) | undefined,
+  whileChangingPassword: undefined as (() => Promise<void>) | undefined,
   storageUnavailable: false,
 }))
 
@@ -39,8 +42,11 @@ vi.mock('../src/state/vault', async (importOriginal) => {
       await hooks.whileDeriving?.()
       return created
     },
-    changePassword: (...args: Parameters<typeof vault.changePassword>) =>
-      vault.changePassword(args[0], args[1], args[2], 1000),
+    changePassword: async (...args: Parameters<typeof vault.changePassword>) => {
+      const changed = await vault.changePassword(args[0], args[1], args[2], 1000)
+      await hooks.whileChangingPassword?.()
+      return changed
+    },
     encryptState: async (...args: Parameters<typeof vault.encryptState>) => {
       const sealed = await vault.encryptState(...args)
       await hooks.whileEncrypting?.()
@@ -127,6 +133,68 @@ function EvidenceRaceControls({
   )
 }
 
+function PasswordRaceControls() {
+  const { state, dispatch, dispatchAndWait, replaceAndSave } = useApp()
+  const { deleteAccount } = useAccount()
+  const [replacementResult, setReplacementResult] = useState('')
+  const [claimResult, setClaimResult] = useState('')
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          void replaceAndSave({
+            ...state,
+            dismissedNotifications: [...state.dismissedNotifications, 'replacement-record'],
+          }).then((saved) => setReplacementResult(String(saved)))
+        }}
+      >
+        Replace local records
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          dispatch({
+            type: 'settings/updated',
+            settings: { ...state.settings, brandName: 'Deferred Cover' },
+          })
+        }
+      >
+        Defer settings change
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          const now = new Date().toISOString()
+          void dispatchAndWait({
+            type: 'claim/created',
+            id: 'password-race-claim',
+            now,
+            input: {
+              policyNumber: state.policies[0].policyNumber,
+              incidentDate: now.slice(0, 10),
+              description: 'Claim saved while changing password.',
+              amountClaimed: 1200,
+              attachments: [],
+            },
+          }).then(
+            () => setClaimResult('saved'),
+            () => setClaimResult('failed'),
+          )
+        }}
+      >
+        Save encrypted claim
+      </button>
+      <button type="button" onClick={deleteAccount}>Delete account immediately</button>
+      <output data-testid="replacement-result">{replacementResult}</output>
+      <output data-testid="claim-result">{claimResult}</output>
+      <output data-testid="claim-count">{state.claims.length}</output>
+      <output data-testid="brand-name">{state.settings.brandName}</output>
+      <output data-testid="dismissed">{state.dismissedNotifications.join(',')}</output>
+    </>
+  )
+}
+
 async function createAccount(user: ReturnType<typeof userEvent.setup>) {
   window.location.hash = '/account'
   renderApp()
@@ -134,6 +202,21 @@ async function createAccount(user: ReturnType<typeof userEvent.setup>) {
   if (!(screen.getByLabelText('Your name') as HTMLInputElement).value) {
     await user.type(screen.getByLabelText('Your name'), 'Sam Okafor')
   }
+  await user.type(screen.getByLabelText('Password'), PASSWORD)
+  await user.type(screen.getByLabelText('Confirm password'), PASSWORD)
+  await user.click(screen.getByRole('button', { name: 'Create account and encrypt my data' }))
+  await screen.findByRole('button', { name: 'Lock now' })
+}
+
+async function createAccountWithRaceControls(user: ReturnType<typeof userEvent.setup>) {
+  window.location.hash = '/account'
+  render(
+    <AppProvider>
+      <App />
+      <PasswordRaceControls />
+    </AppProvider>,
+  )
+  await user.type(screen.getByLabelText('Your name'), 'Sam Okafor')
   await user.type(screen.getByLabelText('Password'), PASSWORD)
   await user.type(screen.getByLabelText('Confirm password'), PASSWORD)
   await user.click(screen.getByRole('button', { name: 'Create account and encrypt my data' }))
@@ -415,6 +498,184 @@ describe('Account and encryption', () => {
     } finally {
       hooks.whileEncrypting = undefined
       release()
+    }
+  })
+
+  it('saves pending encrypted writes before changing the password', async () => {
+    seedPolicy()
+    const user = userEvent.setup()
+    await createAccount(user)
+    const originalAccount = JSON.parse(localStorage.getItem(ACCOUNT_KEY)!)
+    let releaseSave!: () => void
+    let startedSave!: () => void
+    const pendingSave = new Promise<void>((resolve) => { releaseSave = resolve })
+    const saveStarted = new Promise<void>((resolve) => { startedSave = resolve })
+    hooks.whileEncrypting = async () => { startedSave(); await pendingSave }
+
+    try {
+      await user.click(screen.getByRole('link', { name: 'Admin' }))
+      await user.clear(screen.getByLabelText('Platform name'))
+      await user.type(screen.getByLabelText('Platform name'), 'Saved before password')
+      await user.click(screen.getByRole('button', { name: 'Save settings' }))
+      await saveStarted
+
+      let releasePasswordChange!: () => void
+      let passwordChangeStarted!: () => void
+      const pendingPasswordChange = new Promise<void>((resolve) => {
+        releasePasswordChange = resolve
+      })
+      const passwordChangeReady = new Promise<void>((resolve) => {
+        passwordChangeStarted = resolve
+      })
+      hooks.whileChangingPassword = async () => {
+        passwordChangeStarted()
+        await pendingPasswordChange
+      }
+
+      await user.click(screen.getByRole('link', { name: 'Account' }))
+      await user.type(screen.getByLabelText('Current password'), PASSWORD)
+      await user.type(screen.getByLabelText('New password'), 'a different password')
+      await user.type(screen.getByLabelText('Confirm new password'), 'a different password')
+      await user.click(screen.getByRole('button', { name: 'Change password' }))
+      await passwordChangeReady
+
+      hooks.whileChangingPassword = undefined
+      await act(async () => {
+        releasePasswordChange()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      expect(JSON.parse(localStorage.getItem(ACCOUNT_KEY)!).password).toEqual(originalAccount.password)
+
+      hooks.whileEncrypting = undefined
+      await act(async () => { releaseSave() })
+      expect(await screen.findByText(/Password changed/)).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Lock now' }))
+      await screen.findByRole('heading', { name: 'Unlock your data' })
+      await user.type(screen.getByLabelText('Password'), 'a different password')
+      await user.click(screen.getByRole('button', { name: 'Unlock' }))
+      await waitFor(() => expect(screen.getAllByRole('banner')[0]).toHaveTextContent('Saved before password'))
+    } finally {
+      hooks.whileEncrypting = undefined
+      hooks.whileChangingPassword = undefined
+      releaseSave()
+    }
+  })
+
+  it('drains an in-flight encrypted claim before changing the password', async () => {
+    seedPolicy()
+    const user = userEvent.setup()
+    await createAccountWithRaceControls(user)
+    let releaseSave!: () => void
+    let startedSave!: () => void
+    const pendingSave = new Promise<void>((resolve) => { releaseSave = resolve })
+    const saveStarted = new Promise<void>((resolve) => { startedSave = resolve })
+    hooks.whileEncrypting = async () => { startedSave(); await pendingSave }
+
+    try {
+      await user.click(screen.getByRole('button', { name: 'Save encrypted claim' }))
+      await saveStarted
+      await user.click(screen.getByRole('link', { name: 'Account' }))
+      await user.type(screen.getByLabelText('Current password'), PASSWORD)
+      await user.type(screen.getByLabelText('New password'), 'a different password')
+      await user.type(screen.getByLabelText('Confirm new password'), 'a different password')
+      await user.click(screen.getByRole('button', { name: 'Change password' }))
+
+      hooks.whileEncrypting = undefined
+      await act(async () => { releaseSave() })
+      expect(await screen.findByText(/Password changed/)).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('claim-result')).toHaveTextContent('saved'))
+      await user.click(screen.getByRole('button', { name: 'Lock now' }))
+      await screen.findByRole('heading', { name: 'Unlock your data' })
+      await user.type(screen.getByLabelText('Password'), 'a different password')
+      await user.click(screen.getByRole('button', { name: 'Unlock' }))
+      await waitFor(() => expect(screen.getByTestId('claim-count')).toHaveTextContent('1'))
+    } finally {
+      hooks.whileEncrypting = undefined
+      releaseSave()
+    }
+  })
+
+  it('serializes password changes with record replacement and applies deferred actions', async () => {
+    const user = userEvent.setup()
+    await createAccountWithRaceControls(user)
+    let releaseSave!: () => void
+    let startedSave!: () => void
+    const pendingSave = new Promise<void>((resolve) => { releaseSave = resolve })
+    const saveStarted = new Promise<void>((resolve) => { startedSave = resolve })
+    hooks.whileEncrypting = async () => { startedSave(); await pendingSave }
+
+    try {
+      await user.click(screen.getByRole('button', { name: 'Replace local records' }))
+      await saveStarted
+      await user.click(screen.getByRole('button', { name: 'Defer settings change' }))
+      await user.click(screen.getByRole('link', { name: 'Account' }))
+      await user.type(screen.getByLabelText('Current password'), PASSWORD)
+      await user.type(screen.getByLabelText('New password'), 'a different password')
+      await user.type(screen.getByLabelText('Confirm new password'), 'a different password')
+      await user.click(screen.getByRole('button', { name: 'Change password' }))
+
+      hooks.whileEncrypting = undefined
+      await act(async () => { releaseSave() })
+      expect(await screen.findByText(/Password changed/)).toBeInTheDocument()
+      await waitFor(() =>
+        expect(screen.getByTestId('replacement-result')).toHaveTextContent('true'),
+      )
+      await user.click(screen.getByRole('button', { name: 'Lock now' }))
+      await screen.findByRole('heading', { name: 'Unlock your data' })
+      await user.type(screen.getByLabelText('Password'), 'a different password')
+      await user.click(screen.getByRole('button', { name: 'Unlock' }))
+      await waitFor(() =>
+        expect(screen.getByTestId('brand-name')).toHaveTextContent('Deferred Cover'),
+      )
+      expect(screen.getByTestId('dismissed')).toHaveTextContent('replacement-record')
+    } finally {
+      hooks.whileEncrypting = undefined
+      releaseSave()
+    }
+  })
+
+  it('discards deferred actions when password change loses account identity', async () => {
+    const user = userEvent.setup()
+    await createAccountWithRaceControls(user)
+    let releasePasswordChange!: () => void
+    let passwordChangeStarted!: () => void
+    const pendingPasswordChange = new Promise<void>((resolve) => {
+      releasePasswordChange = resolve
+    })
+    const passwordChangeReady = new Promise<void>((resolve) => {
+      passwordChangeStarted = resolve
+    })
+    hooks.whileChangingPassword = async () => {
+      passwordChangeStarted()
+      await pendingPasswordChange
+    }
+
+    try {
+      await user.click(screen.getByRole('link', { name: 'Account' }))
+      await user.type(screen.getByLabelText('Current password'), PASSWORD)
+      await user.type(screen.getByLabelText('New password'), 'a different password')
+      await user.type(screen.getByLabelText('Confirm new password'), 'a different password')
+      await user.click(screen.getByRole('button', { name: 'Change password' }))
+      await passwordChangeReady
+
+      await user.click(screen.getByRole('button', { name: 'Defer settings change' }))
+      await user.click(screen.getByRole('button', { name: 'Delete account immediately' }))
+      await user.type(screen.getByLabelText('Your name'), 'New customer')
+      await user.type(screen.getByLabelText('Password'), 'another secure password')
+      await user.type(screen.getByLabelText('Confirm password'), 'another secure password')
+      await user.click(screen.getByRole('button', { name: 'Create account and encrypt my data' }))
+      await screen.findByRole('button', { name: 'Lock now' })
+
+      hooks.whileChangingPassword = undefined
+      await act(async () => { releasePasswordChange() })
+      await user.click(screen.getByRole('button', { name: 'Replace local records' }))
+      await waitFor(() =>
+        expect(screen.getByTestId('replacement-result')).toHaveTextContent('true'),
+      )
+      expect(screen.getByTestId('brand-name')).not.toHaveTextContent('Deferred Cover')
+    } finally {
+      hooks.whileChangingPassword = undefined
+      releasePasswordChange()
     }
   })
 

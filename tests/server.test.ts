@@ -27,6 +27,20 @@ const quoteRequest = {
   riskAnswers: { destination: 'europe', tripType: 'single' },
 }
 
+const motorQuoteRequest = {
+  productId: 'auto',
+  applicant: {
+    fullName: 'Alex Turner',
+    email: 'alex@example.com',
+    dateOfBirth: '1986-01-01',
+    postcode: 'M1 2AB',
+  },
+  sumInsured: 150000,
+  excess: 500,
+  coverageIds: [],
+  riskAnswers: { usage: 'social', claims: 'none', parking: 'driveway' },
+}
+
 let clock = new Date('2026-03-01T09:30:00.000Z')
 const closers: (() => Promise<void>)[] = []
 
@@ -422,6 +436,32 @@ describe('API server', () => {
     expect(applied.status).toBe(200)
     const [endorsement] = (await applied.json()).policy.endorsements
     expect(endorsement.changes[0].to).toContain('10.000')
+  })
+
+  it('rejects non-positive anchored motor premiums on preview and confirmation', async () => {
+    const api = await start()
+    const created = await api.call('/api/quotes', post(motorQuoteRequest))
+    const { quote } = await created.json()
+    const accepted = await api.call(`/api/quotes/${quote.id}/accept`, { method: 'POST' })
+    const { policy } = await accepted.json()
+    api.store.saved.policies[0] = {
+      ...api.store.saved.policies[0],
+      premium: { ...policy.premium, total: 1, monthly: 1 },
+    }
+
+    const path = `/api/policies/${policy.policyNumber}`
+    const preview = await api.call(`${path}/adjustments/preview`, post({ sumInsured: 2000 }))
+    expect(preview.status).toBe(422)
+    expect((await preview.json()).errors).toContain(
+      'This change would make the premium for a period of cover non-positive and cannot be made.',
+    )
+
+    const confirmation = await api.call(path + '/adjustments', post({ sumInsured: 2000 }))
+    expect(confirmation.status).toBe(422)
+    expect((await confirmation.json()).errors).toContain(
+      'This change would make the premium for a period of cover non-positive and cannot be made.',
+    )
+    expect(api.store.saved.policies[0].sumInsured).toBe(150000)
   })
 
   it('backs up and restores the data', async () => {

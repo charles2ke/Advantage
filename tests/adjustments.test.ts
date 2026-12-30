@@ -169,6 +169,138 @@ describe('pricing a change', () => {
     expect(preview.newPremium).toEqual(quote.premium)
   })
 
+  it('rejects an adjustment when anchoring would make a period premium non-positive', () => {
+    const motorInput: QuoteInput = {
+      productId: 'auto',
+      applicant: {
+        fullName: 'Alex Turner',
+        email: 'alex@example.com',
+        dateOfBirth: '1986-01-01',
+        postcode: 'M1 2AB',
+      },
+      sumInsured: 150000,
+      excess: 500,
+      coverageIds: [],
+      riskAnswers: { usage: 'social', claims: 'none', parking: 'driveway' },
+      existingPolicies: 0,
+    }
+    const motorQuote = createQuote(motorInput, { id: 'motor-quote', sequence: 2, now: start })
+    const policy = {
+      ...issuePolicy(motorQuote, {
+        id: 'motor-policy',
+        sequence: 2,
+        startDate: start,
+      }),
+      premium: { ...motorQuote.premium, total: 1, monthly: 1 },
+    }
+    const change = { sumInsured: 2000 }
+    const reference = ratePremium(motorInput, start, defaultSettings)
+    const rerated = ratePremium({ ...motorInput, ...change }, start, defaultSettings)
+
+    expect(1 + rerated.total - reference.total).toBeLessThanOrEqual(0)
+    expect(
+      validateAdjustment(policy, change, now, [], defaultSettings, undefined, 0),
+    ).toContain(
+      'This change would make the premium for a period of cover non-positive and cannot be made.',
+    )
+    expect(() => previewAdjustment(policy, change, options())).toThrow(
+      'This change would make the premium for a period of cover non-positive and cannot be made.',
+    )
+  })
+
+  it('rejects a motor adjustment made unpriceable by changed tax and loyalty settings', () => {
+    const motorInput: QuoteInput = {
+      productId: 'auto',
+      applicant: {
+        fullName: 'Alex Turner',
+        email: 'alex@example.com',
+        dateOfBirth: '1986-01-01',
+        postcode: 'M1 2AB',
+      },
+      sumInsured: 150000,
+      excess: 500,
+      coverageIds: [],
+      riskAnswers: { usage: 'social', claims: 'none', parking: 'driveway' },
+      existingPolicies: 1,
+    }
+    const priorSettings = {
+      ...defaultSettings,
+      taxRate: 0,
+      loyaltyDiscountPerPolicy: 0.5,
+      maxLoyaltyDiscount: 0.5,
+    }
+    const currentSettings = {
+      ...defaultSettings,
+      taxRate: 0.5,
+      loyaltyDiscountPerPolicy: 0,
+      maxLoyaltyDiscount: 0,
+    }
+    const quote = createQuote(motorInput, {
+      id: 'priced-before-tariff-change',
+      sequence: 3,
+      now: start,
+      settings: priorSettings,
+    })
+    const policy = issuePolicy(quote, {
+      id: 'policy-priced-before-tariff-change',
+      sequence: 3,
+      startDate: start,
+    })
+    const change = { sumInsured: 90000 }
+    const currentRate = ratePremium(motorInput, start, currentSettings)
+    const changedRate = ratePremium({ ...motorInput, ...change }, start, currentSettings)
+
+    expect(quote.premium.total + changedRate.total - currentRate.total).toBeLessThanOrEqual(0)
+    expect(changedRate.total).toBeGreaterThan(0)
+    expect(
+      validateAdjustment(policy, change, now, [], currentSettings, undefined, 1),
+    ).toContain(
+      'This change would make the premium for a period of cover non-positive and cannot be made.',
+    )
+    expect(() =>
+      previewAdjustment(policy, change, {
+        ...options(),
+        settings: currentSettings,
+        existingPolicies: 1,
+      }),
+    ).toThrow(
+      'This change would make the premium for a period of cover non-positive and cannot be made.',
+    )
+  })
+
+  it('uses the same existing-policy count as preview pricing during validation', () => {
+    const change = { sumInsured: 20000 }
+    const prices = (existingPolicies: number) => ({
+      current: ratePremium({ ...input, existingPolicies }, start, defaultSettings),
+      changed: ratePremium({ ...input, ...change, existingPolicies }, start, defaultSettings),
+    })
+    const withoutLoyalty = prices(0)
+    const withLoyalty = prices(1)
+    const totalReduction0 = withoutLoyalty.current.total - withoutLoyalty.changed.total
+    const totalReduction1 = withLoyalty.current.total - withLoyalty.changed.total
+    const monthlyReduction0 = withoutLoyalty.current.monthly - withoutLoyalty.changed.monthly
+    const monthlyReduction1 = withLoyalty.current.monthly - withLoyalty.changed.monthly
+    const policy = {
+      ...issue(),
+      premium: {
+        ...quote.premium,
+        total: (totalReduction0 + totalReduction1) / 2,
+        monthly: (monthlyReduction0 + monthlyReduction1) / 2,
+      },
+    }
+
+    expect(totalReduction0).toBeGreaterThan(totalReduction1)
+    expect(
+      validateAdjustment(policy, change, now, [], defaultSettings, undefined, 0),
+    ).toContain(
+      'This change would make the premium for a period of cover non-positive and cannot be made.',
+    )
+    expect(validateAdjustment(policy, change, now, [], defaultSettings, undefined, 1)).toEqual([])
+    expect(
+      previewAdjustment(policy, change, { ...options(), existingPolicies: 1 }).newPremium.total,
+    ).toBeGreaterThan(0)
+  })
+
   it('returns money for less cover, unless a claim has been made', () => {
     const policy = issue()
     const less = { sumInsured: 100000 }

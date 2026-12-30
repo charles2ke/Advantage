@@ -100,18 +100,29 @@ function ChangeForm({ policy }: { policy: Policy }) {
 
   /** Checks the change and works out its price. Null when it cannot be made. */
   async function rate(now: Date): Promise<AdjustmentPreview | null> {
-    const found = validateAdjustment(policy, draft, now, state.claims, state.settings)
-    setErrors(found)
-    if (found.length > 0) {
-      return null
-    }
     if (session) {
       try {
-        return await previewPolicyAdjustment(session, policy.policyNumber, draft)
+        const preview = await previewPolicyAdjustment(session, policy.policyNumber, draft)
+        setErrors([])
+        return preview
       } catch (error) {
         setErrors([error instanceof Error ? error.message : 'The server could not preview this change.'])
         return null
       }
+    }
+
+    const found = validateAdjustment(
+      policy,
+      draft,
+      now,
+      state.claims,
+      state.settings,
+      undefined,
+      countPoliciesInForce(state.policies, now, policy.id),
+    )
+    setErrors(found)
+    if (found.length > 0) {
+      return null
     }
     return previewAdjustment(policy, draft, {
       now,

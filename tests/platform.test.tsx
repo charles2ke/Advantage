@@ -9,6 +9,8 @@ import type { PaymentFrequency, QuoteInput } from '../src/domain/types'
 import { appReducer, type AppAction } from '../src/state/appReducer'
 import { AppProvider } from '../src/state/AppProvider'
 import { AppContext } from '../src/state/AppContext'
+import { RemoteContext } from '../src/state/RemoteContext'
+import * as remoteApi from '../src/state/remote'
 import { ClaimDraftScopeProvider } from '../src/state/ClaimDraftScopeProvider'
 import { EvidenceContext } from '../src/state/EvidenceContext'
 import { PendingEvidenceProvider } from '../src/state/PendingEvidenceProvider'
@@ -20,12 +22,15 @@ import { PolicySchedulePage } from '../src/pages/PolicySchedulePage'
 import { PaymentsPage } from '../src/pages/PaymentsPage'
 import { PolicyChangePage } from '../src/pages/PolicyChangePage'
 import { ProofPage } from '../src/pages/ProofPage'
-import { adjustPolicy } from '../src/domain/adjustments'
+import { adjustPolicy, type AdjustmentPreview } from '../src/domain/adjustments'
 import { defaultSettings } from '../src/domain/settings'
 
 const today = new Date().toISOString().slice(0, 10)
 
-afterEach(() => setFormatLocale('en-GB'))
+afterEach(() => {
+  vi.restoreAllMocks()
+  setFormatLocale('en-GB')
+})
 
 function daysAgo(days: number): string {
   return new Date(Date.now() - days * MS_PER_DAY).toISOString()
@@ -101,6 +106,104 @@ describe('payments', () => {
 })
 
 describe('changing a policy', () => {
+  it('shows a validation error instead of previewing a non-positive anchored motor premium', async () => {
+    const user = userEvent.setup()
+    const state = buy(daysAgo(30)).reduce(appReducer, emptyState)
+    const policy = state.policies[0]
+    saveState(
+      {
+        ...state,
+        policies: [
+          { ...policy, premium: { ...policy.premium, total: 1, monthly: 1 } },
+        ],
+      },
+      localStorage,
+    )
+    window.location.hash = `/policies/${number}/change`
+    render(
+      <AppProvider>
+        <App />
+      </AppProvider>,
+    )
+
+    await user.click(screen.getByRole('button', { name: /Adjust how much/ }))
+    await user.clear(screen.getByLabelText('Vehicle value'))
+    await user.type(screen.getByLabelText('Vehicle value'), '2000')
+    await user.click(screen.getByRole('button', { name: 'See what this costs' }))
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'This change would make the premium for a period of cover non-positive and cannot be made.',
+    )
+    expect(loadState(localStorage).policies[0].sumInsured).toBe(20000)
+  })
+
+  it('lets remote pricing override a stale local premium and clears a previous preview error', async () => {
+    const user = userEvent.setup()
+    const state = buy(daysAgo(30)).reduce(appReducer, emptyState)
+    const policy = state.policies[0]
+    saveState(
+      {
+        ...state,
+        policies: [
+          { ...policy, premium: { ...policy.premium, total: 1, monthly: 1 } },
+        ],
+      },
+      localStorage,
+    )
+    const authoritativePreview: AdjustmentPreview = {
+      effectiveDate: new Date(Date.now() + MS_PER_DAY).toISOString(),
+      changes: [],
+      periods: [],
+      currentPremium: policy.premium,
+      newPremium: policy.premium,
+      adjustment: 4,
+      amount: 4,
+      refundWithheld: false,
+    }
+    const pricing = vi
+      .spyOn(remoteApi, 'previewPolicyAdjustment')
+      .mockRejectedValueOnce(new Error('The server could not preview this change.'))
+      .mockResolvedValueOnce(authoritativePreview)
+    window.location.hash = `/policies/${number}/change`
+    render(
+      <RemoteContext.Provider
+        value={{
+          session: {
+            url: 'https://api.example.com',
+            token: 'session-token',
+            expiresAt: '2027-01-01T00:00:00.000Z',
+            name: 'Alex Turner',
+            email: 'alex@example.com',
+          },
+          problem: null,
+          dismissProblem: vi.fn(),
+          signIn: async () => undefined,
+          register: async () => undefined,
+          signOut: async () => undefined,
+          reauthenticate: async () => undefined,
+          changePassword: async () => undefined,
+        }}
+      >
+        <AppProvider>
+          <App />
+        </AppProvider>
+      </RemoteContext.Provider>,
+    )
+
+    await user.click(screen.getByRole('button', { name: /Adjust how much/ }))
+    await user.clear(screen.getByLabelText('Vehicle value'))
+    await user.type(screen.getByLabelText('Vehicle value'), '2000')
+    await user.click(screen.getByRole('button', { name: 'See what this costs' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The server could not preview this change.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'See what this costs' }))
+    await waitFor(() => expect(pricing).toHaveBeenCalledTimes(2))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByTestId('change-amount')).toHaveTextContent('You pay £4.00 more')
+  })
+
   it('shows the price first, and records the change on the schedule once confirmed', async () => {
     const user = userEvent.setup()
     open(buy(daysAgo(30), 'monthly'), `/policies/${number}/change`)

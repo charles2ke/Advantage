@@ -54,6 +54,9 @@ export interface AdjustmentPreview {
   refundWithheld: boolean
 }
 
+const NON_POSITIVE_PREMIUM_ERROR =
+  'This change would make the premium for a period of cover non-positive and cannot be made.'
+
 function termsSnapshot(period: PolicyPeriod): CoverTerms {
   const terms = coverTerms(period)
   return {
@@ -153,6 +156,20 @@ function adjustedTerms(period: PolicyPeriod, change: PolicyAdjustment): Terms {
   }
 }
 
+function rateTerms(
+  productId: Policy['productId'],
+  period: PolicyPeriod,
+  terms: Terms,
+  settings: PlatformSettings,
+  existingPolicies: number,
+): PremiumBreakdown {
+  return ratePremium(
+    { ...terms, productId, existingPolicies },
+    new Date(period.startDate),
+    settings,
+  )
+}
+
 function describePeople(people: NamedPerson[] | undefined, locale?: string): string {
   return people?.length
     ? people.map((person) => `${person.fullName} (born ${formatDate(person.dateOfBirth, locale)})`).join(', ')
@@ -211,6 +228,7 @@ export function validateAdjustment(
   claims: Claim[],
   settings: PlatformSettings,
   locale?: string,
+  existingPolicies = 0,
 ): string[] {
   if (!policy) {
     return ['Select the policy to change.']
@@ -279,6 +297,31 @@ export function validateAdjustment(
   ) {
     errors.push('Nothing has been changed yet.')
   }
+  if (
+    errors.length === 0 &&
+    periods.some(
+      (period) =>
+        !anchoredPremium(
+          period,
+          rateTerms(
+            policy.productId,
+            period,
+            adjustedTerms(period, change),
+            settings,
+            existingPolicies,
+          ),
+          rateTerms(
+            policy.productId,
+            period,
+            currentTerms(period),
+            settings,
+            existingPolicies,
+          ),
+        ),
+    )
+  ) {
+    errors.push(NON_POSITIVE_PREMIUM_ERROR)
+  }
   return [...new Set(errors)]
 }
 
@@ -294,22 +337,34 @@ function rateChange(
   settings: PlatformSettings,
   existingPolicies: number,
 ): PremiumBreakdown {
-  const rate = (terms: Terms) =>
-    ratePremium(
-      { ...terms, productId: policy.productId, existingPolicies },
-      new Date(period.startDate),
-      settings,
-    )
+  const rated = rateTerms(policy.productId, period, after, settings, existingPolicies)
+  const reference = rateTerms(
+    policy.productId,
+    period,
+    currentTerms(period),
+    settings,
+    existingPolicies,
+  )
+  const premium = anchoredPremium(period, rated, reference)
+  if (!premium) {
+    throw new Error(NON_POSITIVE_PREMIUM_ERROR)
+  }
+  return premium
+}
+
+function anchoredPremium(
+  period: PolicyPeriod,
+  rated: PremiumBreakdown,
+  reference: PremiumBreakdown,
+): PremiumBreakdown | null {
   const current = period.premium
-  const rated = rate(after)
-  const reference = rate(currentTerms(period))
   const premium = Object.fromEntries(
     (Object.keys(current) as (keyof PremiumBreakdown)[]).map((key) => [
       key,
       roundCurrency(current[key] + rated[key] - reference[key]) + 0,
     ]),
   ) as unknown as PremiumBreakdown
-  return premium.total > 0 && premium.monthly > 0 ? premium : rated
+  return premium.total > 0 && premium.monthly > 0 ? premium : null
 }
 
 interface AdjustmentOptions {

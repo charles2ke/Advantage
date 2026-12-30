@@ -434,7 +434,8 @@ settings.
   belongs to the next one for claims. Proof and the schedule use the exact start and expiry times.
 - **Changes** start the next day. The difference in price is worked out with the same rules as a
   quote, for the days that are left. A cheaper policy brings nothing back once a claim has been made
-  in the period. After an early renewal the change applies to both periods.
+  in the period. A change is refused if anchoring its price to the agreed premium would make any
+  affected period's premium non-positive. After an early renewal the change applies to both periods.
 - **Payments** — the yearly premium, or the first instalment, is recorded as paid on purchase. An
   instalment counts as missed after 7 days. Missing one does not affect the cover, and only the last
   four digits of a card or account are kept. Payment summaries use the recorded instalment amounts,

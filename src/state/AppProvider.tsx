@@ -294,7 +294,12 @@ export function AppProvider({
       if (replacementCount.current === 0) {
         replacementInProgress.current = false
         const deferred = deferredActions.current.splice(0)
-        if (replacementGeneration.current === lifecycle.current && isCurrent()) {
+        const stored = loadAccount(browserStorage())
+        const currentAccount = accountRef.current
+        const currentIsValid = currentAccount
+          ? !!dataKey.current && sameAccount(stored, currentAccount)
+          : !stored && !dataKey.current
+        if (replacementGeneration.current === lifecycle.current && currentIsValid) {
           for (const deferredAction of deferred) {
             stateRef.current = appReducer(stateRef.current, deferredAction)
             reducerDispatch(deferredAction)
@@ -306,13 +311,16 @@ export function AppProvider({
 
   const lock = useCallback(async () => {
     requireNoPendingFiles()
+    if (replacementInProgress.current) return false
     const key = dataKey.current
     if (!key) return false
     await saving.current
     while (dataKey.current === key) {
+      if (replacementInProgress.current) return false
       const current = stateRef.current
       const saved = await enqueueSave(current, key)
       if (dataKey.current !== key) return false
+      if (replacementInProgress.current) return false
       if (!saved) {
         setSaveFailed(true)
         return false
@@ -575,13 +583,76 @@ export function AppProvider({
         if (!account || !key) {
           throw new VaultError('Unlock the account before changing its password.')
         }
-        if (!(await unlockWithPasswordKey(account, current))) {
-          return false
+        const generation = lifecycle.current
+        if (replacementCount.current === 0) replacementGeneration.current = generation
+        replacementCount.current += 1
+        replacementInProgress.current = true
+        const operation = replacementQueue.current.then(async () => {
+          let queued: Promise<void>
+          do {
+            queued = dispatchQueue.current
+            await queued
+          } while (queued !== dispatchQueue.current)
+          if (
+            lifecycle.current !== generation ||
+            dataKey.current !== key ||
+            !sameAccount(loadAccount(browserStorage()), account)
+          ) {
+            throw new VaultError('The account changed before the password could be changed.')
+          }
+          if (!(await unlockWithPasswordKey(account, current))) {
+            return false
+          }
+          const { password } = await changeAccountPassword(account, key, next)
+          do {
+            queued = dispatchQueue.current
+            await queued
+          } while (queued !== dispatchQueue.current)
+          await saving.current
+          while (dataKey.current === key && lifecycle.current === generation) {
+            const currentState = stateRef.current
+            if (!(await enqueueSave(currentState, key))) {
+              setSaveFailed(true)
+              if (!sameAccount(loadAccount(browserStorage()), account)) {
+                throw new VaultError('The account changed before the password could be changed.')
+              }
+              throw new VaultError(
+                'Your local changes could not be saved. Free up browser storage and try again.',
+              )
+            }
+            if (currentState === stateRef.current) {
+              stateFromStorage.current = currentState
+              setSaveFailed(false)
+              break
+            }
+          }
+          requireNoPendingFiles()
+          updateAccount(key, account, (stored) => ({ ...stored, password }))
+          return true
+        })
+        replacementQueue.current = operation.then(() => undefined, () => undefined)
+        try {
+          return await operation
+        } finally {
+          replacementCount.current -= 1
+          if (replacementCount.current === 0) {
+            replacementInProgress.current = false
+            const deferred = deferredActions.current.splice(0)
+            const stored = loadAccount(browserStorage())
+            const current = accountRef.current
+            if (
+              replacementGeneration.current === lifecycle.current &&
+              (current
+                ? !!dataKey.current && sameAccount(stored, current)
+                : !stored && !dataKey.current)
+            ) {
+              for (const action of deferred) {
+                stateRef.current = appReducer(stateRef.current, action)
+                reducerDispatch(action)
+              }
+            }
+          }
         }
-        const { password } = await changeAccountPassword(account, key, next)
-        requireNoPendingFiles()
-        updateAccount(key, account, (stored) => ({ ...stored, password }))
-        return true
       },
       async renewRecoveryKey() {
         const key = dataKey.current
@@ -652,6 +723,7 @@ export function AppProvider({
     [
       account,
       discardAndLock,
+      enqueueSave,
       isEvidenceKeyCurrent,
       lock,
       newRecoveryKey,
@@ -665,8 +737,9 @@ export function AppProvider({
 
   const dispatchAndWait = useCallback(
     (action: AppAction) => {
+      const queuedDuringReplacement = replacementInProgress.current
       const result = dispatchQueue.current.then(async () => {
-        if (replacementInProgress.current) {
+        if (queuedDuringReplacement || replacementInProgress.current) {
           throw new Error('Your local records are being replaced. Try again after replacement finishes.')
         }
         const key = dataKey.current

@@ -993,11 +993,19 @@ export async function createApi(options: ApiOptions) {
         const { settings, claims, policies } = bookState(caller.customerId)
         const on = now()
         const locale = getMarket(settings.market).locale
-        const problems = validateAdjustment(policy, change, on, claims, settings, locale)
+        const existingPolicies = countPoliciesInForce(policies, on, policy.id)
+        const problems = validateAdjustment(
+          policy,
+          change,
+          on,
+          claims,
+          settings,
+          locale,
+          existingPolicies,
+        )
         if (problems.length > 0) {
           unprocessable(problems)
         }
-        const existingPolicies = countPoliciesInForce(policies, on, policy.id)
         return {
           status: 200,
           body: { preview: previewAdjustment(policy, change, { now: on, settings, claims, existingPolicies, locale }) },
@@ -1028,7 +1036,16 @@ export async function createApi(options: ApiOptions) {
               throw new HttpError(409, ['There is already a change with this id.'])
             }
             const locale = getMarket(current.settings.market).locale
-            const problems = validateAdjustment(policy, change, on, current.claims, current.settings, locale)
+            const existingPolicies = countPoliciesInForce(current.policies, on, policyId)
+            const problems = validateAdjustment(
+              policy,
+              change,
+              on,
+              current.claims,
+              current.settings,
+              locale,
+              existingPolicies,
+            )
             if (problems.length > 0) {
               throw new HttpError(422, problems)
             }
@@ -1041,7 +1058,7 @@ export async function createApi(options: ApiOptions) {
               now: on,
               settings: current.settings,
               claims: current.claims,
-              existingPolicies: countPoliciesInForce(current.policies, on, policyId),
+              existingPolicies,
               locale,
             })
             if (!adjustmentPreviewsMatch(agreedPreview, preview)) {
@@ -1059,6 +1076,7 @@ export async function createApi(options: ApiOptions) {
           },
           ({ policies, claims, settings }) => {
             const policy = policies.find((candidate) => candidate.id === policyId)
+            const existingPolicies = countPoliciesInForce(policies, on, policyId)
             return validateAdjustment(
               policy,
               change,
@@ -1066,6 +1084,7 @@ export async function createApi(options: ApiOptions) {
               claims,
               settings,
               getMarket(settings.market).locale,
+              existingPolicies,
             )
           },
           422,

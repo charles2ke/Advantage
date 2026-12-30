@@ -167,7 +167,15 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       const now = new Date(action.now)
       if (
         !policy ||
-        validateAdjustment(policy, action.change, now, state.claims, state.settings).length > 0
+        validateAdjustment(
+          policy,
+          action.change,
+          now,
+          state.claims,
+          state.settings,
+          undefined,
+          countPoliciesInForce(state.policies, now, policy.id),
+        ).length > 0
       ) {
         return state
       }

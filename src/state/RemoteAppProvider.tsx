@@ -406,7 +406,13 @@ export function RemoteAppProvider({
         return undefined
       }
       const after = appReducer(before, action)
-      if (after === before && action.type !== 'policy/renewed') {
+      // Renewal, cancellation, and adjustment acceptance use the server's records and clock.
+      if (
+        after === before &&
+        action.type !== 'policy/renewed' &&
+        action.type !== 'policy/cancelled' &&
+        action.type !== 'policy/adjusted'
+      ) {
         return undefined
       }
       // A remote quote is not shown until the server has priced and saved it. This also keeps
