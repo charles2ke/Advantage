@@ -14,6 +14,7 @@ export interface RemoteContextValue {
     account: { name: string; email: string; password: string },
   ) => Promise<void>
   signOut: () => Promise<void>
+  reauthenticate: (password: string) => Promise<void>
   changePassword: (current: string, next: string) => Promise<void>
 }
 
@@ -26,6 +27,7 @@ export const RemoteContext = createContext<RemoteContextValue>({
   signIn: notReady,
   register: notReady,
   signOut: async () => undefined,
+  reauthenticate: notReady,
   changePassword: notReady,
 })
 

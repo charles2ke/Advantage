@@ -58,7 +58,7 @@ function isCurrent(navPath: string, segments: string[]): boolean {
 export function App() {
   const { path, segments, query } = useRoute()
   const { state, saveFailed, refreshError, retryRefresh } = useApp()
-  const { status } = useAccount()
+  const { status, account } = useAccount()
   const { session, problem, dismissProblem } = useRemote()
   const { scope: claimScope } = useClaimDraft()
   const locked = status === 'locked' && !session
@@ -228,6 +228,15 @@ export function App() {
             <p>
               Storage may be full or switched off, so they will be lost when this page is closed.{' '}
               <a href="#/admin">Download a backup</a> to keep a copy.
+            </p>
+          </div>
+        )}
+        {account?.evidenceEncryptionPending && (
+          <div className="alert alert--error save-warning" role="alert">
+            <strong>Some claim files are still stored without encryption.</strong>
+            <p>
+              Lock and unlock this account to retry encryption. This warning stays until the files
+              have been encrypted.
             </p>
           </div>
         )}

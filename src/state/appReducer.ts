@@ -6,6 +6,7 @@ import {
   validateClaimInput,
   type ClaimInput,
 } from '../domain/claims'
+import { getMarket } from '../domain/markets'
 import { isPaymentMethod, payInstalment } from '../domain/payments'
 import {
   cancelPolicy,
@@ -64,9 +65,6 @@ export type AppAction =
   | { type: 'settings/reset' }
   | { type: 'state/reset' }
   | { type: 'state/replaced'; state: AppState }
-
-/** Dismissed notifications kept; older ones concern events that are long past. */
-const MAX_DISMISSED = 500
 
 function isConverted(state: AppState, quoteReference: string): boolean {
   return state.policies.some((policy) => policy.quoteReference === quoteReference)
@@ -171,6 +169,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           claims: state.claims,
           existingPolicies: countPoliciesInForce(state.policies, now, policy.id),
           agreedAmount: action.agreedAmount,
+          locale: getMarket(state.settings.market).locale,
         }),
       )
     }
@@ -190,12 +189,14 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return paid === policy ? state : replacePolicy(state, policy, paid)
     }
     case 'notifications/dismissed': {
-      const added = action.ids.filter((id) => !state.dismissedNotifications.includes(id))
-      return added.length === 0
+      const dismissed = new Set(state.dismissedNotifications)
+      const previousSize = dismissed.size
+      for (const id of action.ids) dismissed.add(id)
+      return dismissed.size === previousSize
         ? state
         : {
             ...state,
-            dismissedNotifications: [...state.dismissedNotifications, ...added].slice(-MAX_DISMISSED),
+            dismissedNotifications: [...dismissed],
           }
     }
     case 'claim/created': {

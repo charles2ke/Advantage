@@ -81,7 +81,7 @@ export function AppProvider({
   onPrepareToLeave?: (prepare: (() => Promise<void>) | null) => void
 }) {
   const [account, setAccount] = useState<Account | null>(() => loadAccount(browserStorage()))
-  const [state, dispatch] = useReducer(appReducer, undefined, () =>
+  const [state, reducerDispatch] = useReducer(appReducer, undefined, () =>
     // A locked account's data stays encrypted until it is unlocked.
     account ? emptyState : loadState(),
   )
@@ -95,10 +95,21 @@ export function AppProvider({
   // State read from storage after another tab saved it does not need saving again.
   const stateFromStorage = useRef<AppState | null>(null)
   const stateRef = useRef(state)
+  const dispatchInProgress = useRef(false)
+  const deferredActions = useRef<AppAction[]>([])
+  const dispatch = useCallback((action: AppAction) => {
+    if (dispatchInProgress.current) {
+      deferredActions.current.push(action)
+      return
+    }
+    stateRef.current = appReducer(stateRef.current, action)
+    reducerDispatch(action)
+  }, [reducerDispatch])
   const accountRef = useRef(account)
   const lifecycle = useRef(0)
   // Encrypted saves run one after another so that an older one never lands last.
   const saving = useRef<Promise<void>>(Promise.resolve())
+  const dispatchQueue = useRef<Promise<void>>(Promise.resolve())
   const [saveFailed, setSaveFailed] = useState(false)
   const pendingGuard = useRef<LeaveGuard | null>(null)
   const registerUpstreamGuard = useContext(LeaveGuardContext)
@@ -144,15 +155,11 @@ export function AppProvider({
     return result
   }, [])
 
-  useEffect(() => {
-    stateRef.current = state
-    accountRef.current = account
-  })
-
   const replaceState = useCallback((next: AppState) => {
     stateFromStorage.current = next
-    dispatch({ type: 'state/replaced', state: next })
-  }, [])
+    stateRef.current = next
+    reducerDispatch({ type: 'state/replaced', state: next })
+  }, [reducerDispatch])
 
   useEffect(() => {
     const key = dataKey.current
@@ -185,8 +192,13 @@ export function AppProvider({
   }, [replaceState])
 
   const prepareToLeave = useCallback(async () => {
+    let queued: Promise<void>
+    do {
+      queued = dispatchQueue.current
+      await queued
+    } while (queued !== dispatchQueue.current)
     const key = dataKey.current
-    if (status === 'open') {
+    if (!accountRef.current) {
       if (!saveState(stateRef.current)) {
         throw new Error(
           'Your local changes could not be saved. Free up browser storage and try again, or save or discard them before signing in.',
@@ -194,23 +206,28 @@ export function AppProvider({
       }
       return
     }
-    if (status !== 'unlocked' || !key) {
+    if (!key) {
       throw new Error('Unlock your local data before switching to an online account.')
     }
+    const generation = lifecycle.current
     await saving.current
-    while (dataKey.current === key) {
+    while (dataKey.current === key && lifecycle.current === generation) {
       const current = stateRef.current
       if (!(await enqueueSave(current, key))) {
         throw new Error(
           'Your local changes could not be saved. Free up browser storage and try again, or save or discard them before signing in.',
         )
       }
+      do {
+        queued = dispatchQueue.current
+        await queued
+      } while (queued !== dispatchQueue.current)
       if (current === stateRef.current) {
         return
       }
     }
     throw new Error('Your local account changed. Try again before switching to an online account.')
-  }, [enqueueSave, status])
+  }, [enqueueSave])
 
   useEffect(() => {
     onPrepareToLeave?.(prepareToLeave)
@@ -232,10 +249,11 @@ export function AppProvider({
       return false
     }
     stateFromStorage.current = next
-    dispatch({ type: 'state/replaced', state: next })
+    stateRef.current = next
+    reducerDispatch({ type: 'state/replaced', state: next })
     setSaveFailed(false)
     return true
-  }, [enqueueSave, status])
+  }, [enqueueSave, reducerDispatch, status])
 
   const lock = useCallback(async () => {
     requireNoPendingFiles()
@@ -293,6 +311,7 @@ export function AppProvider({
       if (!sameRecoveryWrapper(stored, current)) {
         setNewRecoveryKey(null)
       }
+      accountRef.current = stored
       setAccount(stored)
       if (event.key === VAULT_KEY || event.key === null) {
         try {
@@ -311,6 +330,21 @@ export function AppProvider({
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
   }, [discardAndLock, replaceState])
+
+  /** Saves a change to the unlocked account, unless another tab changed the account meanwhile. */
+  const updateAccount = useCallback(
+    (key: CryptoKey, expected: Account, change: (stored: Account) => Account) => {
+      const stored = loadAccount(browserStorage())
+      if (dataKey.current !== key || !stored || !sameAccount(stored, expected)) {
+        throw new VaultError('The account changed in another tab. Nothing was changed here.')
+      }
+      const updated = change(stored)
+      writeAccount(updated)
+      accountRef.current = updated
+      setAccount(updated)
+    },
+    [],
+  )
 
   const unlockWith = useCallback(
     async (key: CryptoKey, expected: Account, generation: number) => {
@@ -331,27 +365,38 @@ export function AppProvider({
       setUnlocked(true)
       // Finishes the job if encrypting the files was interrupted when the account was created.
       if (isEvidenceSupported()) {
-        encryptAllEvidence(key, () => isEvidenceKeyCurrent(key, expected, generation)).catch(
-          () => undefined,
-        )
+        void (async () => {
+          let stored = loadAccount(browserStorage())
+          if (!stored?.evidenceEncryptionPending) {
+            try {
+              updateAccount(key, expected, (current) => ({
+                ...current,
+                evidenceEncryptionPending: true,
+              }))
+            } catch {
+              const warningAccount = { ...expected, evidenceEncryptionPending: true as const }
+              accountRef.current = warningAccount
+              setAccount(warningAccount)
+              return
+            }
+            stored = loadAccount(browserStorage())
+          }
+          const migrationAccount = accountRef.current
+          if (!migrationAccount?.evidenceEncryptionPending || !stored?.evidenceEncryptionPending) {
+            return
+          }
+          const complete = await encryptAllEvidence(key, () =>
+            isEvidenceKeyCurrent(key, migrationAccount, generation),
+          )
+          if (!complete) return
+          updateAccount(key, migrationAccount, (stored) => {
+            const { evidenceEncryptionPending: _pending, ...finished } = stored
+            return finished
+          })
+        })().catch(() => undefined)
       }
     },
-    [isEvidenceKeyCurrent, replaceState],
-  )
-
-  /** Saves a change to the unlocked account, unless another tab changed the account meanwhile. */
-  const updateAccount = useCallback(
-    (key: CryptoKey, expected: Account, change: (stored: Account) => Account) => {
-      const stored = loadAccount(browserStorage())
-      if (dataKey.current !== key || !stored || !sameAccount(stored, expected)) {
-        throw new VaultError('The account changed in another tab. Nothing was changed here.')
-      }
-      const updated = change(stored)
-      writeAccount(updated)
-      accountRef.current = updated
-      setAccount(updated)
-    },
-    [],
+    [isEvidenceKeyCurrent, replaceState, updateAccount],
   )
 
   const accountValue = useMemo<AccountContextValue>(
@@ -386,6 +431,9 @@ export function AppProvider({
         const created = await createAccountKeys(name, password)
         const current = stateRef.current
         const sealed = await encryptState(current, created.dataKey)
+        const accountToStore = isEvidenceSupported()
+          ? { ...created.account, evidenceEncryptionPending: true as const }
+          : created.account
         // Another tab may have created an account while the password key was being derived.
         if (accountRef.current || loadAccount(storage)) {
           throw new VaultError(
@@ -396,7 +444,7 @@ export function AppProvider({
         requireNoPendingFiles()
         try {
           storage.setItem(VAULT_KEY, sealed)
-          storage.setItem(ACCOUNT_KEY, JSON.stringify(created.account))
+          storage.setItem(ACCOUNT_KEY, JSON.stringify(accountToStore))
         } catch {
           storage.removeItem(VAULT_KEY)
           storage.removeItem(ACCOUNT_KEY)
@@ -408,20 +456,27 @@ export function AppProvider({
         stateFromStorage.current = current
         lifecycle.current += 1
         const generation = lifecycle.current
-        accountRef.current = created.account
-        setAccount(created.account)
+        accountRef.current = accountToStore
+        setAccount(accountToStore)
         setUnlocked(true)
         setNewRecoveryKey(created.recoveryKey)
         setSaveFailed(false)
         if (!isEvidenceSupported()) {
           return true
         }
-        return encryptAllEvidence(created.dataKey, () =>
-          isEvidenceKeyCurrent(created.dataKey, created.account, generation),
-        ).then(
-          () => true,
-          () => false,
-        )
+        try {
+          const complete = await encryptAllEvidence(created.dataKey, () =>
+            isEvidenceKeyCurrent(created.dataKey, accountToStore, generation),
+          )
+          if (!complete) return false
+          updateAccount(created.dataKey, accountToStore, (stored) => {
+            const { evidenceEncryptionPending: _pending, ...finished } = stored
+            return finished
+          })
+          return true
+        } catch {
+          return false
+        }
       },
       async unlockWithPassword(password) {
         if (!account) {
@@ -565,13 +620,72 @@ export function AppProvider({
   )
 
   const dispatchAndWait = useCallback(
-    async (action: AppAction) => {
-      if (appReducer(stateRef.current, action) === stateRef.current) {
-        throw new Error('This change could not be applied. Refresh your records and try again.')
-      }
-      dispatch(action)
+    (action: AppAction) => {
+      const result = dispatchQueue.current.then(async () => {
+        const key = dataKey.current
+        const generation = lifecycle.current
+        const mode = key ? 'unlocked' : accountRef.current ? 'locked' : 'open'
+        if (mode === 'locked') {
+          throw new Error('Unlock your local data before changing it.')
+        }
+        dispatchInProgress.current = true
+        try {
+          await saving.current
+          while (true) {
+            if (
+              lifecycle.current !== generation ||
+              (mode === 'unlocked' ? dataKey.current !== key : accountRef.current !== null)
+            ) {
+              setSaveFailed(true)
+              throw new Error('Your local account changed before this change could be saved.')
+            }
+            const current = stateRef.current
+            const next = appReducer(current, action)
+            if (next === current) {
+              throw new Error('This change could not be applied. Refresh your records and try again.')
+            }
+            if (action.type !== 'claim/created') {
+              stateRef.current = next
+              reducerDispatch(action)
+              return
+            }
+            const saved =
+              mode === 'open' ? saveState(next) : await enqueueSave(next, key!)
+            if (
+              !saved ||
+              lifecycle.current !== generation ||
+              (mode === 'unlocked' ? dataKey.current !== key : accountRef.current !== null)
+            ) {
+              setSaveFailed(true)
+              throw new Error(
+                'Your changes could not be saved. Free up browser storage and try again.',
+              )
+            }
+            if (current !== stateRef.current) {
+              await saving.current
+              continue
+            }
+            stateFromStorage.current = next
+            stateRef.current = next
+            reducerDispatch({ type: 'state/replaced', state: next })
+            setSaveFailed(false)
+            return
+          }
+        } finally {
+          dispatchInProgress.current = false
+          const deferred = deferredActions.current.splice(0)
+          if (lifecycle.current === generation) {
+            for (const deferredAction of deferred) {
+              stateRef.current = appReducer(stateRef.current, deferredAction)
+              reducerDispatch(deferredAction)
+            }
+          }
+        }
+      })
+      dispatchQueue.current = result.catch(() => undefined)
+      return result
     },
-    [dispatch],
+    [enqueueSave, reducerDispatch],
   )
 
   const value = useMemo(

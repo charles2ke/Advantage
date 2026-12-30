@@ -26,23 +26,27 @@ export interface PendingEvidenceContextValue {
   pending: PendingEvidence[]
   discarded: string[]
   acknowledged: string[]
+  beginDataReplacement: () => (() => void) | null
+  isDataReplacementInProgress: () => boolean
   save: (
     claimId: string,
     files: PendingEvidenceFile[],
     claim?: Promise<void>,
     draft?: PendingClaimDraft,
   ) => void
-  discard: (claimId: string) => void
+  discard: (claimId: string) => Promise<void>
 }
 
 export const PendingEvidenceContext = createContext<PendingEvidenceContextValue>({
   pending: [],
   discarded: [],
   acknowledged: [],
+  beginDataReplacement: () => () => undefined,
+  isDataReplacementInProgress: () => false,
   save: () => {
     throw new Error('Pending evidence is unavailable.')
   },
-  discard: () => undefined,
+  discard: async () => undefined,
 })
 
 export function usePendingEvidence(): PendingEvidenceContextValue {

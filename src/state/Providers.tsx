@@ -24,9 +24,11 @@ const pendingFilesMessage =
 export function Providers({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<RemoteSession | null>(() => loadSession())
   const [problem, setProblem] = useState<string | null>(null)
+  const [accountGeneration, setAccountGeneration] = useState(0)
 
   const queue = useRef<Promise<unknown>>(Promise.resolve())
   const current = useRef(session)
+  const reauthenticating = useRef(false)
   const leaveGuard = useRef<LeaveGuard | null>(null)
   const registerLeaveGuard = useCallback((guard: LeaveGuard) => {
     leaveGuard.current = guard
@@ -48,7 +50,8 @@ export function Providers({ children }: { children: ReactNode }) {
     return result
   }, [])
 
-  const change = useCallback((next: RemoteSession | null) => {
+  const change = useCallback((next: RemoteSession | null, preserveAccount = false) => {
+    if (!preserveAccount) setAccountGeneration((generation) => generation + 1)
     current.current = next
     storeSession(next)
     setSession(next)
@@ -102,9 +105,13 @@ export function Providers({ children }: { children: ReactNode }) {
         await prepareLocalToLeave.current?.()
         if (leaveGuard.current?.()) throw new Error(pendingFilesMessage)
         const next = await signIn(url, email, password)
-        if (leaveGuard.current?.()) {
+        try {
+          if (leaveGuard.current?.()) throw new Error(pendingFilesMessage)
+          await prepareLocalToLeave.current?.()
+          if (leaveGuard.current?.()) throw new Error(pendingFilesMessage)
+        } catch (error) {
           await signOut(next).catch(() => undefined)
-          throw new Error(pendingFilesMessage)
+          throw error
         }
         flushSync(() => change(next))
         setProblem(null)
@@ -114,14 +121,49 @@ export function Providers({ children }: { children: ReactNode }) {
         await prepareLocalToLeave.current?.()
         if (leaveGuard.current?.()) throw new Error(pendingFilesMessage)
         const next = await register(url, account)
-        if (leaveGuard.current?.()) {
+        try {
+          if (leaveGuard.current?.()) throw new Error(pendingFilesMessage)
+          await prepareLocalToLeave.current?.()
+          if (leaveGuard.current?.()) throw new Error(pendingFilesMessage)
+        } catch (error) {
           await signOut(next).catch(() => undefined)
-          throw new Error(pendingFilesMessage)
+          throw error
         }
         flushSync(() => change(next))
         setProblem(null)
       },
       signOut: leave,
+      async reauthenticate(password) {
+        const previous = current.current
+        if (!previous?.customerId) {
+          throw new Error('This older session has no verified customer ID, so it cannot be signed in again while keeping pending files. If it has expired, keep the originals before leaving this page.')
+        }
+        if (reauthenticating.current) throw new Error('Sign-in is already in progress.')
+        reauthenticating.current = true
+        let next: RemoteSession | undefined
+        try {
+          next = await signIn(previous.url, previous.email, password)
+          if (next.url !== previous.url || next.customerId !== previous.customerId) {
+            throw new Error('The signed-in account does not match this account. Pending files were not moved.')
+          }
+          let snapshot: Promise<unknown>
+          do {
+            snapshot = queue.current
+            await snapshot
+          } while (snapshot !== queue.current)
+          if (current.current?.token !== previous.token) {
+            throw new Error('The account changed during sign-in. Try again.')
+          }
+          flushSync(() => change(next!, true))
+          next = undefined
+          setProblem(null)
+        } finally {
+          if (next && next.token !== current.current?.token) {
+            await signOut(next).catch(() => undefined)
+          }
+          reauthenticating.current = false
+        }
+      },
       async changePassword(current, next) {
         if (session) {
           await changePassword(session, current, next)
@@ -136,7 +178,7 @@ export function Providers({ children }: { children: ReactNode }) {
       <RemoteContext.Provider value={value}>
         {session ? (
           <RemoteAppProvider
-            key={session.token}
+            key={accountGeneration}
             session={session}
             runInOrder={runInOrder}
             onExpired={expire}

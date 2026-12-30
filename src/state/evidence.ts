@@ -130,10 +130,10 @@ export async function readEvidence(
 }
 
 /** Encrypts every file that is not encrypted yet. Safe to run again after an interruption. */
-export async function encryptAllEvidence(key: CryptoKey, isCurrent?: () => boolean): Promise<void> {
+export async function encryptAllEvidence(key: CryptoKey, isCurrent?: () => boolean): Promise<boolean> {
   for (const id of (await storedIds()) ?? []) {
     if (isCurrent && !isCurrent()) {
-      return
+      return false
     }
     const stored = await load(id)
     if (!stored || stored.iv) {
@@ -153,6 +153,7 @@ export async function encryptAllEvidence(key: CryptoKey, isCurrent?: () => boole
       }
     })
   }
+  return !isCurrent || isCurrent()
 }
 
 /** Deletes the files whose ids are not listed, such as those of claims that are gone. */

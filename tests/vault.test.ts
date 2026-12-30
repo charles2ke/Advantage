@@ -209,6 +209,13 @@ describe('the recovery key', () => {
 })
 
 describe('encrypted state', () => {
+  it('retains more than 500 dismissal IDs through encryption and decryption', async () => {
+    const { dataKey } = await createAccount('Sam', 'correct horse battery', new Date(), ITERATIONS)
+    const dismissedNotifications = Array.from({ length: 605 }, (_, index) => `payment-missed:p:${index}`)
+    const sealed = await encryptState({ ...state, dismissedNotifications }, dataKey)
+    expect((await decryptState(sealed, dataKey)).dismissedNotifications).toEqual(dismissedNotifications)
+  })
+
   it('keeps nothing readable in what is stored', async () => {
     const { dataKey } = await createAccount('Sam', 'correct horse battery', new Date(), ITERATIONS)
     const sealed = await encryptState(state, dataKey)

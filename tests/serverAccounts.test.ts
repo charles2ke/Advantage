@@ -8,8 +8,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApiServer, type ApiOptions } from '../server/app'
 import { fileEvidenceStore, memoryEvidenceStore } from '../server/evidence'
 import { webhookMailer, type Mail } from '../server/mail'
-import { fileStore, memoryStore } from '../server/store'
+import { fileStore, memoryStore, readServerState } from '../server/store'
 import { MS_PER_DAY } from '../src/domain/dates'
+import { appReducer } from '../src/state/appReducer'
+import { emptyState } from '../src/state/storage'
 
 const operatorToken = 'operator-'.padEnd(48, 'x')
 const password = 'correct horse battery'
@@ -202,6 +204,87 @@ describe('Customer accounts', () => {
     expect((await ana.call('DELETE', '/session')).status).toBe(204)
     pending.end(photo)
     expect(await answered).toBe(401)
+  })
+
+  it('accepts an identical evidence retry but rejects replacement bytes', async () => {
+    const api = await start()
+    const ana = await api.register('ana@example.com')
+    const { policy } = await buy(ana.call)
+    await ana.call('POST', '/claims', claimOn(policy.policyNumber))
+    const path = '/claims/claim-1/evidence/photo-1'
+
+    expect((await ana.call('PUT', path, photo)).status).toBe(204)
+    expect((await ana.call('PUT', path, photo)).status).toBe(204)
+    expect((await ana.call('PUT', path, new Uint8Array([9, 9, 9, 9]))).status).toBe(409)
+  })
+
+  it('serializes a discard after an in-progress upload and releases the attachment', async () => {
+    const files = memoryEvidenceStore()
+    let release!: () => void
+    let started!: () => void
+    const waiting = new Promise<void>((resolve) => { release = resolve })
+    const writing = new Promise<void>((resolve) => { started = resolve })
+    const api = await start({
+      evidence: {
+        ...files,
+        async add(key, bytes) {
+          started()
+          await waiting
+          return files.add(key, bytes)
+        },
+      },
+    })
+    const ana = await api.register('ana@example.com')
+    const ben = await api.register('ben@example.com')
+    const { policy } = await buy(ana.call)
+    await ana.call('POST', '/claims', claimOn(policy.policyNumber))
+    const path = '/claims/claim-1/evidence/photo-1'
+
+    const upload = ana.call('PUT', path, photo)
+    await writing
+    const discard = ana.call('DELETE', path)
+    expect((await ben.call('DELETE', path)).status).toBe(404)
+    release()
+    expect((await upload).status).toBe(204)
+    expect((await discard).status).toBe(204)
+    expect((await ana.call('GET', path)).status).toBe(404)
+    expect((await ana.call('DELETE', path)).status).toBe(204)
+  })
+
+  it('retries evidence cleanup after a storage removal failure', async () => {
+    const files = memoryEvidenceStore()
+    const remove = vi
+      .fn((key: string) => files.remove(key))
+      .mockRejectedValueOnce(new Error('cleanup unavailable'))
+    const api = await start({ evidence: { ...files, remove } })
+    const ana = await api.register('ana@example.com')
+    const { policy } = await buy(ana.call)
+    await ana.call('POST', '/claims', claimOn(policy.policyNumber))
+    const path = '/claims/claim-1/evidence/photo-1'
+    expect((await ana.call('PUT', path, photo)).status).toBe(204)
+
+    expect((await ana.call('DELETE', path)).status).toBe(500)
+    // The record is already released; only the bytes are left to clean up.
+    expect((await ana.call('GET', path)).status).toBe(404)
+    const [key] = remove.mock.calls[0]
+    expect(await files.read(key)).not.toBeNull()
+    expect((await ana.call('DELETE', path)).status).toBe(204)
+    expect(await files.read(key)).toBeFalsy()
+  })
+
+  it('keeps the stored file when releasing the attachment cannot be saved', async () => {
+    const store = memoryStore()
+    const api = await start({ store })
+    const ana = await api.register('ana@example.com')
+    const { policy } = await buy(ana.call)
+    await ana.call('POST', '/claims', claimOn(policy.policyNumber))
+    const path = '/claims/claim-1/evidence/photo-1'
+    expect((await ana.call('PUT', path, photo)).status).toBe(204)
+
+    vi.spyOn(console, 'error').mockImplementationOnce(() => undefined)
+    vi.spyOn(store, 'save').mockRejectedValueOnce(new Error('disk full'))
+    expect((await ana.call('DELETE', path)).status).toBeGreaterThanOrEqual(500)
+    expect((await ana.call('GET', path)).status).toBe(200)
   })
 
   it('does not block other writes while evidence is being stored', async () => {
@@ -548,6 +631,56 @@ describe('Mid-term changes and payments', () => {
 })
 
 describe('Notifications', () => {
+  it('retains more than 500 live dismissals across server state reloads', async () => {
+    const seeded = appReducer(emptyState, {
+      type: 'quote/created',
+      id: 'quote-0',
+      input: { ...quoteRequest, productId: 'auto', existingPolicies: 0 },
+      now: new Date(clock.getTime() - 28 * MS_PER_DAY).toISOString(),
+    })
+    const quotes = Array.from({ length: 501 }, (_, index) => ({
+      ...seeded.quotes[0],
+      id: `quote-${index}`,
+      reference: `QT-AUTO-${String(index + 1).padStart(5, '0')}`,
+    }))
+    const store = memoryStore({ ...seeded, quotes })
+    const api = await start({ store })
+    const { notifications } = (await api.operator('GET', '/notifications')).body
+    const ids = notifications.map((item: { id: string }) => item.id)
+    expect(ids).toHaveLength(501)
+    expect((await api.operator('POST', '/notifications/dismiss', { ids })).status).toBe(422)
+    for (let index = 0; index < ids.length; index += 100) {
+      expect((await api.operator('POST', '/notifications/dismiss', {
+        ids: ids.slice(index, index + 100),
+      })).status).toBe(204)
+    }
+    expect((await api.operator('GET', '/notifications')).body.notifications).toEqual([])
+    const restored = readServerState({ ...store.saved })
+    expect(restored?.dismissedNotifications).toHaveLength(501)
+    const restarted = await start({ store: memoryStore(restored!) })
+    expect((await restarted.operator('GET', '/notifications')).body.notifications).toEqual([])
+  })
+
+  it('round trips customer dismissals and operator backup without truncating IDs', async () => {
+    const store = memoryStore()
+    const api = await start({ store })
+    const customer = await api.register('ana@example.com')
+    const ids = Array.from({ length: 605 }, (_, index) => `payment-missed:p:${index}`)
+    for (let index = 0; index < ids.length; index += 100) {
+      const batch = { ids: ids.slice(index, index + 100) }
+      expect((await customer.call('POST', '/notifications/dismiss', batch)).status).toBe(204)
+      expect((await api.operator('POST', '/notifications/dismiss', batch)).status).toBe(204)
+    }
+    expect((await customer.call('GET', '/state')).body.state.dismissedNotifications).toEqual(ids)
+    const backup = (await api.operator('GET', '/backup')).body
+    expect(backup.state.dismissedNotifications).toEqual(ids)
+    expect((await api.operator('POST', '/backup', backup)).status).toBe(200)
+    expect((await api.operator('GET', '/state')).body.state.dismissedNotifications).toEqual(ids)
+    const restored = readServerState({ ...store.saved })!
+    expect(restored.dismissedNotifications).toEqual(ids)
+    expect(restored.customers?.[0].dismissedNotifications).toEqual(ids)
+  })
+
   it('lists reminders until they are dismissed', async () => {
     const api = await start()
     const { call } = await api.register('ana@example.com')
@@ -615,7 +748,7 @@ describe('Files on disk', () => {
     const second = client((await start(options())).base, token)
     expect((await second('GET', '/policies')).body.policies).toHaveLength(1)
     expect([...(await second('GET', '/claims/claim-1/evidence/photo-1')).body]).toEqual([...photo])
-    expect((await second('PUT', '/claims/claim-1/evidence/photo-1', photo)).status).toBe(409)
+    expect((await second('PUT', '/claims/claim-1/evidence/photo-1', photo)).status).toBe(204)
 
     const [name, ...others] = await readdir(files)
     expect(others).toEqual([])

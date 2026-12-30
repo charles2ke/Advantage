@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { getMarket } from '../domain/markets'
 import { setFormatLocale } from '../domain/format'
 import { AppContext, type AppContextValue } from './AppContext'
@@ -7,6 +7,7 @@ import { EvidenceContext, type EvidenceContextValue } from './EvidenceContext'
 import { ClaimDraftScopeProvider } from './ClaimDraftScopeProvider'
 import {
   downloadEvidence,
+  discardEvidence,
   fetchState,
   RemoteError,
   requestForAction,
@@ -71,6 +72,12 @@ export function RemoteAppProvider({
   const [loadError, setLoadError] = useState<string | null>(null)
   const [refreshError, setRefreshError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
+  // Token renewal must not reset drafts or pending files for this mounted account.
+  const [scope] = useState(() => `remote:${session.url}:${session.token}`)
+  const activeToken = useRef(session.token)
+  useLayoutEffect(() => {
+    activeToken.current = session.token
+  }, [session.token])
   // What is on screen, and what the server last said.
   const shown = useRef<AppState | null>(null)
   const confirmed = useRef<AppState | null>(null)
@@ -93,7 +100,7 @@ export function RemoteAppProvider({
     (error: unknown, preserveEditor = false) => {
       if (error instanceof RemoteError && error.status === 401) {
         if (preserveEditor) {
-          onProblem('Your online session has ended. Sign out and sign in again to continue.')
+          onProblem('Your online session has ended. Sign in again on the account page to continue.')
         } else {
           onExpired()
         }
@@ -251,6 +258,7 @@ export function RemoteAppProvider({
     const version = changes.current
     try {
       const next = await fetchState(session)
+      if (activeToken.current !== session.token) return false
       // An answer from before a change made meanwhile would take that change off the screen.
       if (version === changes.current) {
         for (const id of pendingQuotes.current) {
@@ -279,6 +287,7 @@ export function RemoteAppProvider({
       }
       return false
     } catch (error) {
+      if (activeToken.current !== session.token) return false
       if (error instanceof RemoteError && error.status === 401) {
         onExpired()
       } else {
@@ -392,6 +401,10 @@ export function RemoteAppProvider({
         id
           ? enqueue(() => uploadEvidence(session, claimId, id, file), { refreshAfter: false })
           : Promise.reject(new Error('This file has no identifier.')),
+      discard: (claimId, { id }) =>
+        id
+          ? enqueue(() => discardEvidence(session, claimId, id), { refreshAfter: true })
+          : Promise.reject(new Error('This file has no identifier.')),
       read: (claimId, attachment) => downloadEvidence(session, claimId, attachment),
       // The server looks after its own files.
       keepOnly: async () => undefined,
@@ -414,7 +427,7 @@ export function RemoteAppProvider({
   return (
     <AppContext.Provider value={appValue}>
       <EvidenceContext.Provider value={evidenceValue}>
-        <ClaimDraftScopeProvider scope={`remote:${session.url}:${session.token}`}>
+        <ClaimDraftScopeProvider scope={scope}>
           {children}
         </ClaimDraftScopeProvider>
       </EvidenceContext.Provider>

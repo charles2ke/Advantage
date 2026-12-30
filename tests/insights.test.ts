@@ -141,6 +141,14 @@ describe('markets', () => {
     expect(formatDate('2026-03-04')).not.toBe(british)
   })
 
+  it('formats a notification with an explicit market locale', () => {
+    const [british, american] = ['en-GB', 'en-US'].map((locale) => ({
+      locale,
+      value: formatDate('2026-03-04', locale),
+    }))
+    expect(american.value).not.toBe(british.value)
+  })
+
   it('needs a tax label', () => {
     expect(validateSettings({ ...defaultSettings, taxLabel: ' ' })).toContain(
       'Enter the name of the tax on the premium.',

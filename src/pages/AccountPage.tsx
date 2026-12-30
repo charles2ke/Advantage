@@ -22,7 +22,7 @@ function message(error: unknown): string {
 export function AccountPage() {
   const { status } = useAccount()
   const { session } = useRemote()
-  const [created, setCreated] = useState<{ filesEncrypted: boolean } | null>(null)
+  const [created, setCreated] = useState(false)
 
   if (session) {
     return (
@@ -47,14 +47,14 @@ export function AccountPage() {
       {status === 'unlocked' ? (
         <AccountDetails created={created} />
       ) : (
-        <CreateAccount onCreated={(filesEncrypted) => setCreated({ filesEncrypted })} />
+        <CreateAccount onCreated={() => setCreated(true)} />
       )}
       <OnlineSignIn />
     </section>
   )
 }
 
-function CreateAccount({ onCreated }: { onCreated: (filesEncrypted: boolean) => void }) {
+function CreateAccount({ onCreated }: { onCreated: () => void }) {
   const { state } = useApp()
   const { createAccount } = useAccount()
   const [name, setName] = useState(() => savedApplicant(state)?.fullName ?? '')
@@ -72,7 +72,8 @@ function CreateAccount({ onCreated }: { onCreated: (filesEncrypted: boolean) => 
     }
     setBusy(true)
     try {
-      onCreated(await createAccount(name, password))
+      await createAccount(name, password)
+      onCreated()
     } catch (error) {
       setErrors([message(error)])
       setBusy(false)
@@ -277,7 +278,7 @@ function RecoveryKey() {
   )
 }
 
-function AccountDetails({ created }: { created: { filesEncrypted: boolean } | null }) {
+function AccountDetails({ created }: { created: boolean }) {
   const {
     account,
     addPasskey,
@@ -350,13 +351,7 @@ function AccountDetails({ created }: { created: { filesEncrypted: boolean } | nu
     <>
       {created && (
         <div className="alert alert--success" role="status">
-          Account created. Your data is now encrypted in this browser.
-        </div>
-      )}
-      {created && !created.filesEncrypted && (
-        <div className="alert alert--error" role="alert">
-          Files added to your claims could not be encrypted yet. This is tried again each time you
-          unlock your data.
+          Account created. Your records are now encrypted in this browser.
         </div>
       )}
       <NewRecoveryKey />
@@ -364,9 +359,10 @@ function AccountDetails({ created }: { created: { filesEncrypted: boolean } | nu
       <section className="card section">
         <h2>{account.name}</h2>
         <p className="field__help">
-          Account created on {formatDate(account.createdAt)}. Everything is encrypted with
-          AES-256-GCM before it is saved. It stays unlocked in this tab until you lock it or close
-          the page.
+          Account created on {formatDate(account.createdAt)}. Your quotes, policies, claims and
+          settings are encrypted with AES-256-GCM before they are saved. Claim photos and documents
+          are stored separately and may still need encryption. The account stays unlocked in this
+          tab until you lock it or close the page.
         </p>
         <button type="button" className="button button--secondary" onClick={() => void tryLock()} disabled={locking}>
           {locking ? 'Saving before locking…' : 'Lock now'}

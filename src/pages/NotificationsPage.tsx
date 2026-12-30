@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react'
 import { formatDate } from '../domain/format'
 import { navigate } from '../router'
 import { useApp } from '../state/AppContext'
@@ -5,8 +6,29 @@ import { activeNotifications } from '../state/selectors'
 
 /** Everything that needs the customer's attention, until they dismiss it. */
 export function NotificationsPage() {
-  const { state, dispatch } = useApp()
+  const { state, dispatch, dispatchAndWait } = useApp()
+  const [dismissing, setDismissing] = useState(false)
+  const [error, setError] = useState('')
+  const dismissingRef = useRef(false)
   const notifications = activeNotifications(state, new Date())
+
+  async function dismissAll() {
+    if (dismissingRef.current) return
+    dismissingRef.current = true
+    setDismissing(true)
+    setError('')
+    const ids = notifications.map(({ id }) => id)
+    try {
+      for (let index = 0; index < ids.length; index += 100) {
+        await dispatchAndWait({ type: 'notifications/dismissed', ids: ids.slice(index, index + 100) })
+      }
+    } catch {
+      setError('Some alerts could not be dismissed. Try again.')
+    } finally {
+      dismissingRef.current = false
+      setDismissing(false)
+    }
+  }
 
   return (
     <div className="page">
@@ -14,6 +36,7 @@ export function NotificationsPage() {
         <h1>Alerts</h1>
         <p>Quotes about to expire, renewals, payments and news about your claims.</p>
       </header>
+      {error && <div className="alert alert--error" role="alert">{error}</div>}
       {notifications.length === 0 ? (
         <div className="card empty-state">
           <p>You are up to date. There is nothing that needs your attention.</p>
@@ -24,12 +47,8 @@ export function NotificationsPage() {
             <button
               type="button"
               className="button button--ghost"
-              onClick={() => {
-                const ids = notifications.map(({ id }) => id)
-                for (let index = 0; index < ids.length; index += 100) {
-                  dispatch({ type: 'notifications/dismissed', ids: ids.slice(index, index + 100) })
-                }
-              }}
+              disabled={dismissing}
+              onClick={() => void dismissAll()}
             >
               Dismiss all
             </button>
@@ -53,6 +72,7 @@ export function NotificationsPage() {
                     type="button"
                     className="button button--secondary button--small"
                     aria-label={`Dismiss: ${notification.title}`}
+                    disabled={dismissing}
                     onClick={() =>
                       dispatch({ type: 'notifications/dismissed', ids: [notification.id] })
                     }

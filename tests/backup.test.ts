@@ -53,6 +53,12 @@ describe('backups', () => {
     })
   })
 
+  it('retains more than 500 dismissal IDs through backup and restore', () => {
+    const dismissedNotifications = Array.from({ length: 605 }, (_, index) => `payment-missed:p:${index}`)
+    const result = readBackup(createBackup({ ...state, dismissedNotifications }, now))
+    expect(result.ok && result.state.dismissedNotifications).toEqual(dismissedNotifications)
+  })
+
   it('leaves out records that are not valid and counts them', () => {
     const file = JSON.parse(createBackup(state, now))
     file.state.quotes.push('not a quote')

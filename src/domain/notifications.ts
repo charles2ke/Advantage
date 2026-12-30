@@ -43,7 +43,11 @@ export interface NotificationSource {
 }
 
 /** What the customer should know about today, worked out from their records alone. */
-export function notificationsOn(source: NotificationSource, on: Date): Notification[] {
+export function notificationsOn(
+  source: NotificationSource,
+  on: Date,
+  locale?: string,
+): Notification[] {
   const { settings, quotes, policies, claims } = source
   const notifications: Notification[] = []
   const bought = new Set(policies.map((policy) => policy.quoteReference))
@@ -59,7 +63,7 @@ export function notificationsOn(source: NotificationSource, on: Date): Notificat
         id: `quote-expiring:${quote.id}`,
         kind: 'quote-expiring',
         title: 'A saved quote is about to expire',
-        message: `${quote.reference} for ${formatCurrency(quote.premium.total)} can be bought until ${formatDate(quote.expiresAt)}.`,
+        message: `${quote.reference} for ${formatCurrency(quote.premium.total, locale)} can be bought until ${formatDate(quote.expiresAt, locale)}.`,
         at: quote.expiresAt,
         path: '/policies',
         email: quote.input.applicant.email,
@@ -76,7 +80,7 @@ export function notificationsOn(source: NotificationSource, on: Date): Notificat
         id: `renewal-open:${policy.id}:${policy.endDate}`,
         kind: 'renewal-open',
         title: 'A policy is ready to renew',
-        message: `${name} ends on ${formatDate(policy.endDate)}. Renew it to stay covered.`,
+        message: `${name} ends on ${formatDate(policy.endDate, locale)}. Renew it to stay covered.`,
         at: policy.endDate,
         path: '/policies',
         email,
@@ -89,7 +93,7 @@ export function notificationsOn(source: NotificationSource, on: Date): Notificat
         id: `policy-lapsed:${policy.id}:${policy.endDate}`,
         kind: 'policy-lapsed',
         title: 'A policy has lapsed',
-        message: `${name} ended on ${formatDate(policy.endDate)}, so you are not covered. You can still renew it.`,
+        message: `${name} ended on ${formatDate(policy.endDate, locale)}, so you are not covered. You can still renew it.`,
         at: policy.endDate,
         path: '/policies',
         email,
@@ -102,7 +106,7 @@ export function notificationsOn(source: NotificationSource, on: Date): Notificat
           id: `payment-${payment}:${policy.id}:${instalment.id}`,
           kind: payment === 'due' ? 'payment-due' : 'payment-missed',
           title: payment === 'due' ? 'A payment is due' : 'A payment was missed',
-          message: `${instalment.description} of ${formatCurrency(instalment.amount)} for ${name} was due on ${formatDate(instalment.dueDate)}.`,
+          message: `${instalment.description} of ${formatCurrency(instalment.amount, locale)} for ${name} was due on ${formatDate(instalment.dueDate, locale)}.`,
           at: instalment.dueDate,
           path: `/payments?policy=${encodeURIComponent(policy.policyNumber)}`,
           email,

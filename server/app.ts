@@ -23,6 +23,7 @@ import {
 import { policyPeriods } from '../src/domain/periods'
 import { quoteStatus, ratePremium } from '../src/domain/rating'
 import { availableProducts } from '../src/domain/settings'
+import { getMarket } from '../src/domain/markets'
 import { appReducer, type AppAction } from '../src/state/appReducer'
 import { createBackup, readBackup } from '../src/state/backup'
 import {
@@ -331,12 +332,68 @@ export async function createApi(options: ApiOptions) {
 
   let state: ServerState = await store.load()
   let queue: Promise<unknown> = Promise.resolve()
+  const evidenceGates = new Map<string, {
+    active: Set<Promise<unknown>>
+    discarding: Promise<void> | null
+  }>()
 
   /** Runs changes one after another; the state only moves on once it is saved. */
   function exclusive<T>(change: () => Promise<T>): Promise<T> {
     const result = queue.then(change, change)
     queue = result.catch(() => undefined)
     return result
+  }
+
+  function evidenceGate(key: string) {
+    let gate = evidenceGates.get(key)
+    if (!gate) {
+      gate = { active: new Set(), discarding: null }
+      evidenceGates.set(key, gate)
+    }
+    return gate
+  }
+
+  function releaseEvidenceGate(key: string, gate: ReturnType<typeof evidenceGate>) {
+    if (!gate.active.size && !gate.discarding && evidenceGates.get(key) === gate) {
+      evidenceGates.delete(key)
+    }
+  }
+
+  function trackEvidenceUpload<T>(key: string, change: () => Promise<T>): Promise<T> {
+    const gate = evidenceGate(key)
+    if (gate.discarding) {
+      return gate.discarding.then(() => {
+        throw new HttpError(409, ['This file is being discarded.'])
+      })
+    }
+    let result: Promise<T>
+    result = Promise.resolve().then(change)
+    gate.active.add(result)
+    const settled = () => {
+      gate.active.delete(result)
+      releaseEvidenceGate(key, gate)
+    }
+    void result.then(settled, settled)
+    return result
+  }
+
+  function trackEvidenceDiscard(
+    key: string,
+    change: () => Promise<void>,
+  ): Promise<void> {
+    const gate = evidenceGate(key)
+    if (gate.discarding) return gate.discarding
+    const discarding = (async () => {
+      await Promise.allSettled([...gate.active])
+      await change()
+    })()
+    gate.discarding = discarding
+    const settled = () => {
+      gate.discarding = null
+      releaseEvidenceGate(key, gate)
+    }
+    void discarding.then(settled, settled)
+    return discarding
   }
 
   /** Saves a new state and only then makes it the current one. Call inside exclusive. */
@@ -524,14 +581,16 @@ export async function createApi(options: ApiOptions) {
     for (const customerId of [null, ...customers().map((customer) => customer.id)]) {
       const book = bookState(customerId)
       const customer = customers().find((candidate) => candidate.id === customerId)
-      const current = notificationsOn(book, on)
+      const locale = getMarket(book.settings.market).locale
+      const current = notificationsOn(book, on, locale)
       const already = new Set((customer ?? state).notified ?? [])
+      const dismissed = new Set(book.dismissedNotifications)
       const sent: string[] = []
       const isNews = (item: Notification) =>
         item.kind !== 'claim-updated' || on.getTime() - new Date(item.at).getTime() <= CLAIM_EMAIL_MS
       for (const item of current) {
         const to = customer?.email ?? item.email
-        if (!to || already.has(item.id) || book.dismissedNotifications.includes(item.id) || !isNews(item)) {
+        if (!to || already.has(item.id) || dismissed.has(item.id) || !isNews(item)) {
           continue
         }
         try {
@@ -689,6 +748,45 @@ export async function createApi(options: ApiOptions) {
             throw new HttpError(404, ['There is no quote with this id.'])
           }
           return ['A quote that has been bought is kept as the record of the sale.']
+        })
+        return { status: 204 }
+      },
+    },
+    {
+      method: 'DELETE',
+      pattern: /^\/api\/claims\/([^/]+)\/evidence\/([^/]+)$/,
+      handle: async ({ params, caller }) => {
+        const customer = requireCustomer(caller)
+        const [claimId, attachmentId] = params.map(param)
+        const requireClaim = () => {
+          revalidateSession(caller)
+          const claim = bookState(customer.id).claims.find((item) => item.id === claimId)
+          if (!claim) throw new HttpError(404, ['There is no claim with this id.'])
+          return claim
+        }
+        await exclusive(async () => requireClaim())
+        const key = JSON.stringify([customer.id, claimId, attachmentId])
+        await trackEvidenceDiscard(key, async () => {
+          await exclusive(async () => {
+            if (!requireClaim().attachments?.some((item) => item.id === attachmentId)) return
+            await commit(
+              withCustomer(customer.id, (item) => ({
+                ...item,
+                claims: item.claims.map((claim) =>
+                  claim.id === claimId
+                    ? {
+                        ...claim,
+                        attachments: claim.attachments?.filter(
+                          (candidate) => candidate.id !== attachmentId,
+                        ),
+                      }
+                    : claim,
+                ),
+              })),
+            )
+          })
+          // Bytes go only once the record is saved. A repeated request retries a failed removal.
+          await evidence.remove(key)
         })
         return { status: 204 }
       },
@@ -883,14 +981,15 @@ export async function createApi(options: ApiOptions) {
         const policy = findPolicy(caller, params[0])
         const { settings, claims, policies } = bookState(caller.customerId)
         const on = now()
-        const problems = validateAdjustment(policy, change, on, claims, settings)
+        const locale = getMarket(settings.market).locale
+        const problems = validateAdjustment(policy, change, on, claims, settings, locale)
         if (problems.length > 0) {
           unprocessable(problems)
         }
         const existingPolicies = countPoliciesInForce(policies, on, policy.id)
         return {
           status: 200,
-          body: { preview: previewAdjustment(policy, change, { now: on, settings, claims, existingPolicies }) },
+          body: { preview: previewAdjustment(policy, change, { now: on, settings, claims, existingPolicies, locale }) },
         }
       },
     },
@@ -917,7 +1016,8 @@ export async function createApi(options: ApiOptions) {
             if (reused) {
               throw new HttpError(409, ['There is already a change with this id.'])
             }
-            const problems = validateAdjustment(policy, change, on, current.claims, current.settings)
+            const locale = getMarket(current.settings.market).locale
+            const problems = validateAdjustment(policy, change, on, current.claims, current.settings, locale)
             if (problems.length > 0) {
               throw new HttpError(422, problems)
             }
@@ -926,6 +1026,7 @@ export async function createApi(options: ApiOptions) {
               settings: current.settings,
               claims: current.claims,
               existingPolicies: countPoliciesInForce(current.policies, on, policyId),
+              locale,
             })
             if (agreedAmount !== undefined && agreedAmount !== preview.amount) {
               throw new HttpError(422, ['The agreed amount no longer matches the server preview. Preview the change again.'])
@@ -942,7 +1043,17 @@ export async function createApi(options: ApiOptions) {
           },
           ({ policies, claims, settings }) => {
             const policy = policies.find((candidate) => candidate.id === policyId)
-            throw new HttpError(422, validateAdjustment(policy, change, on, claims, settings))
+            throw new HttpError(
+              422,
+              validateAdjustment(
+                policy,
+                change,
+                on,
+                claims,
+                settings,
+                getMarket(settings.market).locale,
+              ),
+            )
           },
         )
         const policy = next.policies.find((candidate) => candidate.id === policyId)!
@@ -1027,7 +1138,13 @@ export async function createApi(options: ApiOptions) {
           (book) => {
             throw new HttpError(
               422,
-              validateClaimInput(input, policyByNumber(book, input.policyNumber), on, book.claims),
+              validateClaimInput(
+                input,
+                policyByNumber(book, input.policyNumber),
+                on,
+                book.claims,
+                getMarket(book.settings.market).locale,
+              ),
             )
           },
         )
@@ -1086,9 +1203,19 @@ export async function createApi(options: ApiOptions) {
           if (kept > MAX_EVIDENCE_BYTES) {
             throw new HttpError(413, ['There is no room for more photos or documents.'])
           }
-          return { write: evidence.add(key, bytes), name: current.attachment.name }
+          const write = trackEvidenceUpload(key, async () => {
+            const stored = await evidence.read(key)
+            if (stored) {
+              return stored.equals(bytes)
+            }
+            if (await evidence.add(key, bytes)) {
+              return true
+            }
+            const raced = await evidence.read(key)
+            return raced?.equals(bytes) ?? false
+          })
+          return { write, name: current.attachment.name }
         })
-        // Evidence cannot be swapped for something else once it has been handed in.
         if (!(await write)) {
           throw new HttpError(409, [`${name} has already been stored.`])
         }
@@ -1111,8 +1238,13 @@ export async function createApi(options: ApiOptions) {
       pattern: /^\/api\/notifications$/,
       handle: ({ caller }) => {
         const book = bookState(caller.customerId)
-        const notifications = notificationsOn(book, now()).filter(
-          (item) => !book.dismissedNotifications.includes(item.id),
+        const dismissed = new Set(book.dismissedNotifications)
+        const notifications = notificationsOn(
+          book,
+          now(),
+          getMarket(book.settings.market).locale,
+        ).filter(
+          (item) => !dismissed.has(item.id),
         )
         return { status: 200, body: { notifications } }
       },

@@ -10,6 +10,8 @@ import {
   type AppState,
 } from '../src/state/storage'
 import type { QuoteInput } from '../src/domain/types'
+import { notificationsOn } from '../src/domain/notifications'
+import { activeNotifications } from '../src/state/selectors'
 
 const now = '2026-01-01T00:00:00.000Z'
 
@@ -271,6 +273,49 @@ describe('appReducer', () => {
     const once = run([dismiss])
     expect(once.dismissedNotifications).toEqual(expect.arrayContaining(['a', 'b']))
     expect(appReducer(once, dismiss).dismissedNotifications).toHaveLength(2)
+  })
+
+  it('adds new dismissal IDs even when older persisted IDs contain duplicates', () => {
+    const state = { ...emptyState, dismissedNotifications: ['a', 'a'] }
+    const next = appReducer(state, { type: 'notifications/dismissed', ids: ['b', 'b'] })
+    expect(next.dismissedNotifications).toEqual(['a', 'b'])
+  })
+
+  it('retains indefinitely live claim and missed-payment dismissals past 500 and storage reload', () => {
+    const initial = run([...issued, claimFor('c1', 300), advance('in_review')])
+    const policy = initial.policies[0]
+    const state = {
+      ...initial,
+      policies: [{
+        ...policy,
+        billing: {
+          frequency: 'monthly' as const,
+          instalments: Array.from({ length: 501 }, (_, index) => ({
+            id: `instalment-${index}`,
+            description: 'Unpaid premium',
+            dueDate: now,
+            amount: 10,
+          })),
+        },
+      }],
+    }
+    const on = new Date('2028-01-01T00:00:00.000Z')
+    const notifications = notificationsOn(state, on)
+    const claim = notifications.find((item) => item.kind === 'claim-updated')!
+    const payments = notifications.filter((item) => item.kind === 'payment-missed')
+    expect(payments).toHaveLength(501)
+    let dismissed = appReducer(state, { type: 'notifications/dismissed', ids: [claim.id] })
+    for (let index = 0; index < payments.length; index += 100) {
+      dismissed = appReducer(dismissed, {
+        type: 'notifications/dismissed',
+        ids: payments.slice(index, index + 100).map((item) => item.id),
+      })
+    }
+    expect(dismissed.dismissedNotifications).toHaveLength(502)
+    expect(saveState(dismissed, localStorage)).toBe(true)
+    const restored = loadState(localStorage)
+    expect(activeNotifications(restored, on)).toEqual([])
+    expect(activeNotifications(restored, new Date('2038-01-01T00:00:00.000Z'))).toEqual([])
   })
 
   it('clears everything on reset', () => {

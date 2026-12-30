@@ -67,7 +67,9 @@ customer, and the app can [sign in to it](#using-the-app-with-a-server).
   (`src/domain/payments.ts`, `src/pages/PaymentsPage.tsx`).
 - **Alerts** — reminders of quotes about to expire, renewals, lapsed policies, payments and news
   about claims at `#/alerts`, until they are dismissed. They appear when the app is open; a server
-  can also send them by email (`src/domain/notifications.ts`).
+  can also send them by email (`src/domain/notifications.ts`). Dismissal IDs are retained with
+  the records because missed payments and claim updates can remain active indefinitely; they
+  therefore grow over time and are cleared when the records are reset.
 - **Assistant** — a conversation that answers questions about cover, payments and claims and
   collects a claim one question at a time, then hands it to the claim form to be checked and sent.
   It follows fixed rules and calls no outside service (`src/domain/assistant.ts`).
@@ -347,6 +349,7 @@ monitoring are in place.
 | `POST /api/policies/:policyNumber/payments`, `PUT .../payment-method` | any | Record a payment, or set the payment method |
 | `GET /api/notifications`, `POST /api/notifications/dismiss` | any | List reminders, or dismiss them |
 | `PUT /api/claims/:id/evidence/:attachmentId`, `GET` | any | Store or download a claim's photo or document |
+| `DELETE /api/claims/:id/evidence/:attachmentId` | customer | Release an attachment and delete its file; safe to repeat |
 | `GET /api/claims?status=`, `POST /api/claims` | any | List claims (`all`, `open`, `settled`, `declined`), or make a claim |
 | `POST /api/claims/:reference/advance` | operator | Move a claim on, with `{ "status", "note" }` |
 | `GET /api/settings` | any | Read the platform settings |
@@ -387,6 +390,10 @@ be https, except on the same computer. Build the site with `VITE_API_URL` to fil
 - The records in the browser are left alone and are not copied to the server; they are back after
   signing out.
 - The session belongs to the tab: closing it signs the customer out.
+- If a session ends while claim files need attention, use **Sign in again** on the account page,
+  then retry the files in Claims. The server and customer ID must match. Older saved sessions
+  without a customer ID cannot be verified this way: keep the original files before leaving the
+  page, as pending files are not retained after it closes.
 - Changes show at once and are sent in order. One the server refuses is taken back with a message,
   and one that has not been sent when the tab closes is lost.
 - The admin portal is hidden, as settings and claim decisions belong to the operator, who uses the

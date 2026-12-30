@@ -378,6 +378,45 @@ describe('API server', () => {
     expect((await offSale.json()).errors).toEqual(['Travel insurance is not on sale.'])
   })
 
+  it('uses the configured market locale in adjustment validation', async () => {
+    const api = await start()
+    const settings = await api.call(
+      '/api/settings',
+      post({ ...defaultSettings, market: 'DE' }, 'PUT'),
+    )
+    expect(settings.status).toBe(200)
+
+    const created = await api.call(
+      '/api/quotes',
+      post({
+        ...quoteRequest,
+        applicant: { ...quoteRequest.applicant, postcode: '10115' },
+      }),
+    )
+    expect(created.status).toBe(201)
+    const { quote } = await created.json()
+    const accepted = await api.call(`/api/quotes/${quote.id}/accept`, { method: 'POST' })
+    expect(accepted.status).toBe(201)
+    const { policy } = await accepted.json()
+    const preview = await api.call(
+      `/api/policies/${policy.policyNumber}/adjustments/preview`,
+      post({ sumInsured: 1 }),
+    )
+    expect(preview.status).toBe(422)
+    const [error] = (await preview.json()).errors
+    expect(error).toContain('500')
+    expect(error).toContain('25.000')
+    expect(error).not.toContain('£25,000')
+
+    const applied = await api.call(
+      `/api/policies/${policy.policyNumber}/adjustments`,
+      post({ sumInsured: 10000 }),
+    )
+    expect(applied.status).toBe(200)
+    const [endorsement] = (await applied.json()).policy.endorsements
+    expect(endorsement.changes[0].to).toContain('10.000')
+  })
+
   it('backs up and restores the data', async () => {
     const api = await start()
     await buyPolicy(api)

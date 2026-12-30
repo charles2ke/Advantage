@@ -195,6 +195,12 @@ describe('connection to an API server', () => {
     await uploadEvidence(ana, 'c1', 'photo-1', file)
     // Sending it again after a lost answer is not an error.
     await uploadEvidence(ana, 'c1', 'photo-1', file)
+    await expect(uploadEvidence(
+      ana,
+      'c1',
+      'photo-1',
+      new Blob([new Uint8Array([9, 9, 9, 9])], { type: 'image/png' }),
+    )).rejects.toMatchObject({ status: 409 })
     const read = await downloadEvidence(ana, 'c1', attachment)
     expect(new Uint8Array(await read!.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]))
     expect(await downloadEvidence(ben, 'c1', attachment)).toBeNull()

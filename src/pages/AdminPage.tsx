@@ -15,6 +15,7 @@ import type { Claim, ProductId } from '../domain/types'
 import { useApp } from '../state/AppContext'
 import { backupFileName, createBackup, readBackup, type BackupSummary } from '../state/backup'
 import { useEvidence } from '../state/EvidenceContext'
+import { usePendingEvidence } from '../state/pendingEvidence'
 import { browserStorage, discardUnreadable, emptyState, type AppState } from '../state/storage'
 
 /** Browsers keep about 5 MB for each site, so a larger file could never be restored. */
@@ -48,6 +49,7 @@ function fromPercent(value: string): number {
 export function AdminPage() {
   const { state, dispatch, replaceAndSave } = useApp()
   const { keepOnly } = useEvidence()
+  const { pending, beginDataReplacement } = usePendingEvidence()
   const [filesLeft, setFilesLeft] = useState(false)
   const [draft, setDraft] = useState<PlatformSettings>(state.settings)
   const [errors, setErrors] = useState<string[]>([])
@@ -142,34 +144,43 @@ export function AdminPage() {
   }
 
   /** Deletes the stored claim files that no claim refers to any more. */
-  function dropFiles(claims: Claim[]) {
+  async function dropFiles(claims: Claim[]) {
     setFilesLeft(false)
-    keepOnly(
-      claims.flatMap((claim) => (claim.attachments ?? []).flatMap(({ id }) => (id ? [id] : []))),
-    ).catch(() => setFilesLeft(true))
+    try {
+      await keepOnly(
+        claims.flatMap((claim) => (claim.attachments ?? []).flatMap(({ id }) => (id ? [id] : []))),
+      )
+    } catch {
+      setFilesLeft(true)
+    }
   }
 
   async function clearData() {
+    const release = beginDataReplacement()
+    if (!release) return
     setSavingState(true)
     setStateSaveFailed(false)
     try {
-      const storage = browserStorage()
-      if (!storage) throw new Error('Storage unavailable')
-      discardUnreadable(storage)
-      setRecoveryClearFailed(false)
-    } catch {
-      setRecoveryClearFailed(true)
-    }
-    const cleared = { ...emptyState, settings: state.settings }
-    if (!(await replaceAndSave(cleared))) {
-      setStateSaveFailed(true)
+      try {
+        const storage = browserStorage()
+        if (!storage) throw new Error('Storage unavailable')
+        discardUnreadable(storage)
+        setRecoveryClearFailed(false)
+      } catch {
+        setRecoveryClearFailed(true)
+      }
+      const cleared = { ...emptyState, settings: state.settings }
+      if (!(await replaceAndSave(cleared))) {
+        setStateSaveFailed(true)
+        return
+      }
+      setConfirmingReset(false)
+      setRestore(null)
+      await dropFiles([])
+    } finally {
+      release()
       setSavingState(false)
-      return
     }
-    dropFiles([])
-    setConfirmingReset(false)
-    setRestore(null)
-    setSavingState(false)
   }
 
   function downloadBackup() {
@@ -213,21 +224,26 @@ export function AdminPage() {
   }
 
   async function restoreBackup(restored: AppState) {
+    const release = beginDataReplacement()
+    if (!release) return
     setSavingState(true)
     setStateSaveFailed(false)
-    if (!(await replaceAndSave(restored))) {
-      setStateSaveFailed(true)
+    try {
+      if (!(await replaceAndSave(restored))) {
+        setStateSaveFailed(true)
+        return
+      }
+      setDraft(restored.settings)
+      setErrors([])
+      setSaved(false)
+      setChecks({})
+      setConfirmingReset(false)
+      setRestore({ step: 'restored' })
+      await dropFiles(restored.claims)
+    } finally {
+      release()
       setSavingState(false)
-      return
     }
-    dropFiles(restored.claims)
-    setDraft(restored.settings)
-    setErrors([])
-    setSaved(false)
-    setChecks({})
-    setConfirmingReset(false)
-    setRestore({ step: 'restored' })
-    setSavingState(false)
   }
 
   function cancelRestore() {
@@ -527,6 +543,12 @@ export function AdminPage() {
 
       <section className="section">
         <h2>Data</h2>
+        {pending.length > 0 && (
+          <div className="alert alert--error" role="alert">
+            Photos or documents are still being saved or need attention. Return to Claims to retry
+            or discard them before restoring a backup or clearing data.
+          </div>
+        )}
         <div className="grid grid--two">
           <section className="card">
             <h3>Back up and restore</h3>
@@ -570,7 +592,7 @@ export function AdminPage() {
                     <button
                       type="button"
                       className="button button--danger"
-                      disabled={savingState}
+                      disabled={savingState || pending.length > 0}
                       onClick={() => void restoreBackup(restore.state)}
                     >
                       {savingState ? 'Saving backup…' : 'Restore this backup'}
@@ -604,7 +626,8 @@ export function AdminPage() {
                 )}
                 <p className="field__help">
                   Restoring replaces all of the quotes, policies, claims and settings in this
-                  browser.
+                  browser. Stored claim photos and documents not referenced by the backup will be
+                  deleted. The backup does not contain the files themselves.
                 </p>
               </ConfirmPanel>
             )}
@@ -653,7 +676,7 @@ export function AdminPage() {
                   <button
                     type="button"
                     className="button button--danger"
-                    disabled={savingState}
+                    disabled={savingState || pending.length > 0}
                     onClick={() => void clearData()}
                   >
                     {savingState ? 'Saving…' : 'Yes, clear all data'}

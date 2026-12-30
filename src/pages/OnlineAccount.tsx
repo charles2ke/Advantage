@@ -137,12 +137,16 @@ export function OnlineSignIn() {
 
 /** The account page while signed in to a server. */
 export function OnlineAccount() {
-  const { session, signOut, changePassword } = useRemote()
+  const { session, signOut, changePassword, reauthenticate } = useRemote()
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
   const [errors, setErrors] = useState<string[]>([])
   const [changed, setChanged] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [reauthPassword, setReauthPassword] = useState('')
+  const [reauthError, setReauthError] = useState<string[]>([])
+  const [reauthBusy, setReauthBusy] = useState(false)
+  const [reauthDone, setReauthDone] = useState(false)
   if (!session) {
     return null
   }
@@ -168,6 +172,26 @@ export function OnlineAccount() {
     }
   }
 
+  async function renewSession(event: FormEvent) {
+    event.preventDefault()
+    setReauthError([])
+    setReauthDone(false)
+    if (!reauthPassword) {
+      setReauthError(['Enter your online password.'])
+      return
+    }
+    setReauthBusy(true)
+    try {
+      await reauthenticate(reauthPassword)
+      setReauthDone(true)
+    } catch (error) {
+      setReauthError([message(error)])
+    } finally {
+      setReauthPassword('')
+      setReauthBusy(false)
+    }
+  }
+
   return (
     <>
       <section className="card section">
@@ -180,6 +204,29 @@ export function OnlineAccount() {
           Sign out
         </button>
       </section>
+      <form className="card section" onSubmit={(event) => void renewSession(event)} noValidate>
+        <h2>Sign in again</h2>
+        <p className="field__help">
+          If your session has ended while files need attention, sign in again to this account,
+          then return to Claims to retry them.
+        </p>
+        <ErrorSummary title="You could not be signed in again" errors={reauthError} />
+        {reauthDone && <div className="alert alert--success" role="status">Signed in again. Return to Claims to retry any pending files.</div>}
+        <input type="text" hidden readOnly autoComplete="username" value={session.email} />
+        <div className="field">
+          <label htmlFor="onlineReauthPassword">Online password to sign in again</label>
+          <input
+            id="onlineReauthPassword"
+            type="password"
+            autoComplete="current-password"
+            value={reauthPassword}
+            onChange={(event) => setReauthPassword(event.target.value)}
+          />
+        </div>
+        <button type="submit" className="button button--secondary" disabled={reauthBusy}>
+          {reauthBusy ? 'Signing in…' : 'Sign in again'}
+        </button>
+      </form>
       <form className="card section" onSubmit={(event) => void submit(event)} noValidate>
         <h2>Change online password</h2>
         <p className="field__help">Every other device is signed out.</p>

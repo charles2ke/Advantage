@@ -23,30 +23,44 @@ function createFormatters(locale: string) {
 
 let currentLocale = 'en-GB'
 let formatters = createFormatters(currentLocale)
+const formatterCache = new Map<string, ReturnType<typeof createFormatters>>([
+  [currentLocale, formatters],
+])
+
+function formattersFor(locale?: string) {
+  if (!locale) return formatters
+  let selected = formatterCache.get(locale)
+  if (!selected) {
+    selected = createFormatters(locale)
+    formatterCache.set(locale, selected)
+  }
+  return selected
+}
 
 /** Sets how dates and numbers are written from now on, following the market sold in. */
 export function setFormatLocale(locale: string): void {
   if (locale !== currentLocale) {
     formatters = createFormatters(locale)
+    formatterCache.set(locale, formatters)
     currentLocale = locale
   }
 }
 
-export function formatCurrency(value: number): string {
-  return formatters.currency.format(value)
+export function formatCurrency(value: number, locale?: string): string {
+  return formattersFor(locale).currency.format(value)
 }
 
-export function formatWholeCurrency(value: number): string {
-  return formatters.wholeCurrency.format(value)
+export function formatWholeCurrency(value: number, locale?: string): string {
+  return formattersFor(locale).wholeCurrency.format(value)
 }
 
-export function formatDate(value: string): string {
+export function formatDate(value: string, locale?: string): string {
   const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '—' : formatters.date.format(date)
+  return Number.isNaN(date.getTime()) ? '—' : formattersFor(locale).date.format(date)
 }
 
-export function formatPercent(rate: number): string {
-  return formatters.percent.format(rate)
+export function formatPercent(rate: number, locale?: string): string {
+  return formattersFor(locale).percent.format(rate)
 }
 
 /** A count with its noun, such as "1 policy" or "3 policies". */

@@ -86,13 +86,13 @@ function adjustedTerms(period: PolicyPeriod, change: PolicyAdjustment): Terms {
   }
 }
 
-function describePeople(people: NamedPerson[] | undefined): string {
+function describePeople(people: NamedPerson[] | undefined, locale?: string): string {
   return people?.length
-    ? people.map((person) => `${person.fullName} (born ${formatDate(person.dateOfBirth)})`).join(', ')
+    ? people.map((person) => `${person.fullName} (born ${formatDate(person.dateOfBirth, locale)})`).join(', ')
     : 'Nobody'
 }
 
-function describeChanges(policy: Policy, before: Terms, after: Terms): EndorsementChange[] {
+function describeChanges(policy: Policy, before: Terms, after: Terms, locale?: string): EndorsementChange[] {
   const product = getProduct(policy.productId)
   const extras = (ids: string[]) =>
     product.coverages
@@ -113,18 +113,18 @@ function describeChanges(policy: Policy, before: Terms, after: Terms): Endorseme
     })),
     {
       label: 'People added to the policy',
-      from: describePeople(before.additionalPeople),
-      to: describePeople(after.additionalPeople),
+      from: describePeople(before.additionalPeople, locale),
+      to: describePeople(after.additionalPeople, locale),
     },
     {
       label: product.sumInsured.label,
-      from: formatWholeCurrency(before.sumInsured),
-      to: formatWholeCurrency(after.sumInsured),
+      from: formatWholeCurrency(before.sumInsured, locale),
+      to: formatWholeCurrency(after.sumInsured, locale),
     },
     {
       label: 'Excess',
-      from: formatWholeCurrency(before.excess),
-      to: formatWholeCurrency(after.excess),
+      from: formatWholeCurrency(before.excess, locale),
+      to: formatWholeCurrency(after.excess, locale),
     },
     { label: 'Optional cover', from: extras(before.coverageIds), to: extras(after.coverageIds) },
   ].filter((change) => change.from !== change.to)
@@ -143,6 +143,7 @@ export function validateAdjustment(
   now: Date,
   claims: Claim[],
   settings: PlatformSettings,
+  locale?: string,
 ): string[] {
   if (!policy) {
     return ['Select the policy to change.']
@@ -180,7 +181,7 @@ export function validateAdjustment(
   if (change.sumInsured !== undefined) {
     const { min, max, label } = product.sumInsured
     if (!Number.isFinite(change.sumInsured) || change.sumInsured < min || change.sumInsured > max) {
-      errors.push(`${label} must be between ${formatWholeCurrency(min)} and ${formatWholeCurrency(max)}.`)
+      errors.push(`${label} must be between ${formatWholeCurrency(min, locale)} and ${formatWholeCurrency(max, locale)}.`)
     } else if (
       periods.some(
         (period) =>
@@ -249,6 +250,7 @@ interface AdjustmentOptions {
   now: Date
   settings: PlatformSettings
   claims: Claim[]
+  locale?: string
   /** Other policies in force, for the loyalty discount. */
   existingPolicies: number
   /** The amount agreed by a server preview. */
@@ -290,7 +292,7 @@ function adjustPeriod(
     id: options.id,
     at: options.now.toISOString(),
     effectiveDate: effectiveDate.toISOString(),
-    changes: describeChanges(policy, currentTerms(period), after),
+    changes: describeChanges(policy, currentTerms(period), after, options.locale),
     previousTerms: coverTerms(period),
     adjustment,
     chargedAmount: amount,

@@ -92,7 +92,6 @@ export function savedQuotes(state: AppState): Quote[] {
 
 /** What the customer should know about and has not dismissed. */
 export function activeNotifications(state: AppState, on: Date): Notification[] {
-  return notificationsOn(state, on).filter(
-    (notification) => !state.dismissedNotifications.includes(notification.id),
-  )
+  const dismissed = new Set(state.dismissedNotifications)
+  return notificationsOn(state, on).filter((notification) => !dismissed.has(notification.id))
 }

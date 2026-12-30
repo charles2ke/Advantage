@@ -22,14 +22,14 @@ function emptyScope(scope: string): ScopedEvidence {
 export function PendingEvidenceProvider({ scope, children }: { scope: string; children: ReactNode }) {
   const evidence = useEvidence()
   const [scoped, setScoped] = useState<ScopedEvidence>(() => emptyScope(scope))
-  const active = useRef({ scope, pending: [] as PendingEvidence[], saving: new Set<string>() })
+  const active = useRef({ scope, pending: [] as PendingEvidence[], saving: new Set<string>(), replacing: false })
   const registerLeaveGuard = useContext(LeaveGuardContext)
   const visible = scoped.scope === scope ? scoped : emptyScope(scope)
   const { pending, discarded, acknowledged } = visible
 
   useLayoutEffect(() => {
     if (active.current.scope !== scope) {
-      active.current = { scope, pending: [], saving: new Set() }
+      active.current = { scope, pending: [], saving: new Set(), replacing: false }
       setScoped(emptyScope(scope))
     }
   }, [scope])
@@ -46,9 +46,22 @@ export function PendingEvidenceProvider({ scope, children }: { scope: string; ch
     return () => window.removeEventListener('beforeunload', warn)
   }, [pending.length])
 
+  const beginDataReplacement = useCallback(() => {
+    const bucket = active.current
+    if (bucket.scope !== scope || bucket.replacing || bucket.pending.length > 0) return null
+    bucket.replacing = true
+    return () => { bucket.replacing = false }
+  }, [scope])
+
+  const isDataReplacementInProgress = useCallback(
+    () => active.current.scope === scope && active.current.replacing,
+    [scope],
+  )
+
   const save = useCallback((claimId: string, files: PendingEvidenceFile[], claim?: Promise<void>, draft?: PendingClaimDraft) => {
     const bucket = active.current
     if (bucket.scope !== scope) throw new Error('The account changed before the files could be saved.')
+    if (bucket.replacing) throw new Error('Wait for the data replacement to finish before submitting a claim.')
     if (bucket.saving.has(claimId)) return
     bucket.saving.add(claimId)
     bucket.pending = [
@@ -109,24 +122,57 @@ export function PendingEvidenceProvider({ scope, children }: { scope: string; ch
     }
   }, [evidence, scope])
 
-  const discard = useCallback((claimId: string) => {
+  const discard = useCallback(async (claimId: string) => {
     const bucket = active.current
     if (bucket.scope !== scope || bucket.saving.has(claimId)) return
-    bucket.pending = bucket.pending.filter((item) => item.claimId !== claimId)
+    const item = bucket.pending.find((candidate) => candidate.claimId === claimId)
+    if (!item) return
+    bucket.saving.add(claimId)
+    bucket.pending = bucket.pending.map((candidate) =>
+      candidate.claimId === claimId ? { ...candidate, saving: true } : candidate,
+    )
     setScoped((current) =>
       active.current === bucket && current.scope === scope
-        ? {
-            ...current,
-            pending: bucket.pending,
-            discarded: [...current.discarded, claimId],
-          }
+        ? { ...current, pending: bucket.pending }
         : current,
     )
-  }, [scope])
+    try {
+      if (item.failure === 'file' && evidence.discard) {
+        await Promise.all(
+          item.files.map(({ attachment }) => evidence.discard!(claimId, attachment)),
+        )
+      }
+      if (active.current !== bucket) return
+      bucket.saving.delete(claimId)
+      bucket.pending = bucket.pending.filter((candidate) => candidate.claimId !== claimId)
+      setScoped((current) =>
+        active.current === bucket && current.scope === scope
+          ? {
+              ...current,
+              pending: bucket.pending,
+              discarded: [...current.discarded, claimId],
+            }
+          : current,
+      )
+    } catch {
+      if (active.current !== bucket) return
+      bucket.saving.delete(claimId)
+      bucket.pending = bucket.pending.map((candidate) =>
+        candidate.claimId === claimId
+          ? { ...candidate, saving: false, failure: 'file', acknowledged: true }
+          : candidate,
+      )
+      setScoped((current) =>
+        active.current === bucket && current.scope === scope
+          ? { ...current, pending: bucket.pending }
+          : current,
+      )
+    }
+  }, [evidence, scope])
 
   const value = useMemo(
-    () => ({ pending, discarded, acknowledged, save, discard }),
-    [pending, discarded, acknowledged, save, discard],
+    () => ({ pending, discarded, acknowledged, beginDataReplacement, isDataReplacementInProgress, save, discard }),
+    [pending, discarded, acknowledged, beginDataReplacement, isDataReplacementInProgress, save, discard],
   )
   return <PendingEvidenceContext.Provider value={value}>{children}</PendingEvidenceContext.Provider>
 }

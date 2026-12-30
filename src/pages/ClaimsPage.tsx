@@ -86,6 +86,7 @@ export function ClaimsPage() {
     pending: pendingEvidence,
     discarded: discardedEvidence,
     acknowledged: acknowledgedClaims,
+    isDataReplacementInProgress,
     save: saveEvidence,
     discard: discardEvidence,
   } = usePendingEvidence()
@@ -235,6 +236,10 @@ export function ClaimsPage() {
   }
 
   function submitClaim() {
+    if (isDataReplacementInProgress()) {
+      setErrors(['Wait for the data replacement to finish before submitting a claim.'])
+      return
+    }
     const input: ClaimInput = {
       policyNumber,
       incidentDate,

@@ -40,6 +40,31 @@ const options = (claims: Claim[] = []) => ({
   existingPolicies: 0,
 })
 
+it('formats adjustment validation and descriptions with an explicit market locale', () => {
+  const policy = issue()
+  const british = validateAdjustment(
+    policy,
+    { sumInsured: 1 },
+    now,
+    [],
+    defaultSettings,
+    'en-GB',
+  )
+  const german = validateAdjustment(
+    policy,
+    { sumInsured: 1 },
+    now,
+    [],
+    defaultSettings,
+    'de-DE',
+  )
+  expect(german[0]).not.toBe(british[0])
+
+  const britishPreview = previewAdjustment(policy, more, { ...options(), locale: 'en-GB' })
+  const germanPreview = previewAdjustment(policy, more, { ...options(), locale: 'de-DE' })
+  expect(germanPreview.changes).not.toEqual(britishPreview.changes)
+})
+
 it('keeps the agreed monthly liability when a claim withholds a reduction', () => {
   const policy = issue('monthly')
   const claims = [claimOn('2026-03-01', 500, policy)]

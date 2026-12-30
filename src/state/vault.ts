@@ -55,6 +55,8 @@ export interface Account {
   passkeys: StoredPasskey[]
   /** The data key, wrapped with the one-time recovery key. Older accounts have none. */
   recovery?: { createdAt: string; key: Sealed }
+  /** Present while claim files still need encryption; retained so interrupted migration is visible. */
+  evidenceEncryptionPending?: true
 }
 
 export class VaultError extends Error {}
@@ -347,6 +349,7 @@ export function isAccount(value: unknown): value is Account {
     isSealed(value.password.key) &&
     Array.isArray(value.passkeys) &&
     value.passkeys.every(isStoredPasskey) &&
+    (value.evidenceEncryptionPending === undefined || value.evidenceEncryptionPending === true) &&
     (value.recovery === undefined ||
       (isRecord(value.recovery) &&
         typeof value.recovery.createdAt === 'string' &&

@@ -8,6 +8,8 @@ import { appReducer } from '../src/state/appReducer'
 import { RemoteAppProvider } from '../src/state/RemoteAppProvider'
 import { RemoteError } from '../src/state/remote'
 import { emptyState } from '../src/state/storage'
+import { NotificationsPage } from '../src/pages/NotificationsPage'
+import { MS_PER_DAY } from '../src/domain/dates'
 
 const remote = vi.hoisted(() => ({
   fetchState: vi.fn(),
@@ -200,6 +202,58 @@ afterEach(() => {
 })
 
 describe('remote records', () => {
+  it('waits for each dismiss-all batch and permits retry after a failed batch', async () => {
+    let serverState = Array.from({ length: 205 }, (_, index) => index).reduce(
+      (state, index) => appReducer(state, {
+        type: 'quote/created',
+        id: `quote-${index}`,
+        input: quoteInput,
+        now: new Date(Date.now() - 28 * MS_PER_DAY).toISOString(),
+      }),
+      emptyState,
+    )
+    let release!: () => void
+    const firstRequest = new Promise<void>((resolve) => { release = resolve })
+    let attempts = 0
+    remote.fetchState.mockImplementation(async () => serverState)
+    remote.sendAction.mockImplementation(async (_session: unknown, request: { json?: unknown }) => {
+      attempts += 1
+      if (attempts === 1) await firstRequest
+      if (attempts === 2) throw new Error('Rejected')
+      const { ids } = request.json as { ids: string[] }
+      serverState = appReducer(serverState, { type: 'notifications/dismissed', ids })
+    })
+    render(
+      <RemoteAppProvider
+        session={session}
+        runInOrder={(request) => request()}
+        onExpired={vi.fn()}
+        onSignOut={vi.fn()}
+        onProblem={vi.fn()}
+      >
+        <NotificationsPage />
+      </RemoteAppProvider>,
+    )
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Dismiss all' }))
+    expect(remote.sendAction).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'Dismiss all' })).toBeDisabled()
+    release()
+    await screen.findByText('Some alerts could not be dismissed. Try again.')
+    expect(remote.sendAction).toHaveBeenCalledTimes(2)
+    expect(serverState.dismissedNotifications).toHaveLength(100)
+    expect(screen.getAllByRole('button', { name: /^Dismiss:/ })).toHaveLength(105)
+
+    await user.click(screen.getByRole('button', { name: 'Dismiss all' }))
+    await screen.findByText(/You are up to date/)
+    await waitFor(() => expect(serverState.dismissedNotifications).toHaveLength(205))
+    const batches = remote.sendAction.mock.calls.map(([, request]) =>
+      (request.json as { ids: string[] }).ids,
+    )
+    expect(batches.map((ids) => ids.length)).toEqual([100, 100, 100, 5])
+    expect(batches[2]).toEqual(batches[1])
+  })
+
   it('shows and allows purchase of a quote only after the server confirms it', async () => {
     const user = userEvent.setup()
     let confirmCreation!: () => void
@@ -450,7 +504,7 @@ describe('remote records', () => {
 
     expect(onExpired).not.toHaveBeenCalled()
     expect(onProblem).toHaveBeenCalledWith(
-      'Your online session has ended. Sign out and sign in again to continue.',
+      'Your online session has ended. Sign in again on the account page to continue.',
     )
     expect(screen.getByRole('button', { name: 'Acknowledge mutation' })).toBeInTheDocument()
   })

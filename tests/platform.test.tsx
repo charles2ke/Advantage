@@ -366,13 +366,13 @@ describe('alerts', () => {
   it('batches dismiss-all dispatches within the server id limit', async () => {
     const actions = Array.from({ length: 205 }, (_, index) => quote(`q${index}`, daysAgo(28)))
     const state = actions.reduce(appReducer, emptyState)
-    const dispatch = vi.fn()
+    const dispatchAndWait = vi.fn().mockResolvedValue(undefined)
     render(
       <AppContext.Provider
         value={{
           state,
-          dispatch,
-          dispatchAndWait: async () => undefined,
+          dispatch: vi.fn(),
+          dispatchAndWait,
           refreshError: null,
           retryRefresh: async () => true,
           saveFailed: false,
@@ -383,9 +383,19 @@ describe('alerts', () => {
       </AppContext.Provider>,
     )
     await userEvent.setup().click(screen.getByRole('button', { name: 'Dismiss all' }))
-    const batches = dispatch.mock.calls.map(([action]) => action.ids as string[])
+    await waitFor(() => expect(dispatchAndWait).toHaveBeenCalledTimes(3))
+    const batches = dispatchAndWait.mock.calls.map(([action]) => action.ids as string[])
     expect(batches.map((batch) => batch.length)).toEqual([100, 100, 5])
     expect(new Set(batches.flat()).size).toBe(205)
+  })
+
+  it('dismisses all 205 alerts through the local provider', async () => {
+    const actions = Array.from({ length: 205 }, (_, index) => quote(`q${index}`, daysAgo(28)))
+    open(actions, '/alerts')
+
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Dismiss all' }))
+    await screen.findByText(/You are up to date/)
+    await waitFor(() => expect(loadState(localStorage).dismissedNotifications).toHaveLength(205))
   })
 })
 

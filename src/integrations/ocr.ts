@@ -12,15 +12,34 @@ function assetsUrl(): string {
 async function startWorker(): Promise<OcrWorker> {
   const { createWorker, OEM } = await import('tesseract.js')
   const assets = assetsUrl()
-  return createWorker('eng', OEM.LSTM_ONLY, {
+  let initializing = true
+  let failed = false
+  let rejectInitialization!: (reason: unknown) => void
+  const initializationFailure = new Promise<never>((_, reject) => {
+    rejectInitialization = reject
+  })
+  const starting = createWorker('eng', OEM.LSTM_ONLY, {
     workerPath: `${assets}/worker.min.js`,
     corePath: assets,
     langPath: assets,
     // A worker loaded from its own address keeps the page free of blob scripts.
     workerBlobURL: false,
     cacheMethod: 'none',
-    errorHandler: () => undefined,
+    errorHandler: (error: unknown) => {
+      if (initializing) {
+        failed = true
+        rejectInitialization(error instanceof Error ? error : new Error(String(error)))
+      }
+    },
   })
+  void starting.then((running) => {
+    if (failed) void running.terminate().catch(() => undefined)
+  }, () => undefined)
+  try {
+    return await Promise.race([starting, initializationFailure])
+  } finally {
+    initializing = false
+  }
 }
 
 /**

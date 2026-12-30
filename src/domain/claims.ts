@@ -90,6 +90,7 @@ export function validateClaimInput(
   policy: Policy | undefined,
   now: Date = new Date(),
   existingClaims: Claim[] = [],
+  locale?: string,
 ): string[] {
   const errors: string[] = []
 
@@ -131,7 +132,7 @@ export function validateClaimInput(
       errors.push(
         remaining === 0
           ? 'Earlier claims have used up the sum insured for this period of cover.'
-          : `Earlier claims have used part of the sum insured, so you can claim up to ${formatCurrency(remaining)} for this period of cover.`,
+          : `Earlier claims have used part of the sum insured, so you can claim up to ${formatCurrency(remaining, locale)} for this period of cover.`,
       )
     }
   }

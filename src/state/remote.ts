@@ -13,6 +13,8 @@ export interface RemoteSession {
   expiresAt: string
   name: string
   email: string
+  /** Server-assigned identity; absent in sessions saved by older versions. */
+  customerId?: string
 }
 
 /** The server refused a request, or could not be reached (status 0). */
@@ -61,7 +63,10 @@ export function loadSession(now: Date = new Date()): RemoteSession | null {
       typeof value.email === 'string'
     ) {
       const { url, token, expiresAt, name, email } = value
-      return { url, token, expiresAt, name, email }
+      const customerId = typeof value.customerId === 'string' && value.customerId
+        ? value.customerId
+        : undefined
+      return { url, token, expiresAt, name, email, ...(customerId ? { customerId } : {}) }
     }
   } catch {
     // Nothing usable is stored, so the customer signs in again.
@@ -153,12 +158,14 @@ async function openSession(url: string, path: string, json: unknown): Promise<Re
     typeof token !== 'string' ||
     typeof expiresAt !== 'string' ||
     !isRecord(customer) ||
+    typeof customer.id !== 'string' ||
+    !customer.id ||
     typeof customer.name !== 'string' ||
     typeof customer.email !== 'string'
   ) {
     throw new RemoteError(200, 'The answer did not come from an Advantage server.')
   }
-  return { ...server, token, expiresAt, name: customer.name, email: customer.email }
+  return { ...server, token, expiresAt, customerId: customer.id, name: customer.name, email: customer.email }
 }
 
 export function signIn(url: string, email: string, password: string): Promise<RemoteSession> {
@@ -379,14 +386,15 @@ export async function uploadEvidence(
   attachmentId: string,
   file: Blob,
 ): Promise<void> {
-  try {
-    await send(session, { method: 'PUT', path: evidencePath(claimId, attachmentId), file })
-  } catch (error) {
-    // Already stored by an earlier attempt whose answer never arrived.
-    if (!(error instanceof RemoteError && error.status === 409)) {
-      throw error
-    }
-  }
+  await send(session, { method: 'PUT', path: evidencePath(claimId, attachmentId), file })
+}
+
+export async function discardEvidence(
+  session: RemoteSession,
+  claimId: string,
+  attachmentId: string,
+): Promise<void> {
+  await send(session, { method: 'DELETE', path: evidencePath(claimId, attachmentId) })
 }
 
 /** Resolves to null when the server does not hold the file. */
