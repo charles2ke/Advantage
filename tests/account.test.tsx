@@ -12,6 +12,7 @@ const hooks = vi.hoisted(() => ({
   whileDeriving: undefined as (() => Promise<void>) | undefined,
   whileEncrypting: undefined as (() => Promise<void>) | undefined,
   whileDecrypting: undefined as (() => Promise<void>) | undefined,
+  whileIssuingRecovery: undefined as (() => Promise<void>) | undefined,
   storageUnavailable: false,
 }))
 
@@ -44,6 +45,11 @@ vi.mock('../src/state/vault', async (importOriginal) => {
       const state = await vault.decryptState(...args)
       await hooks.whileDecrypting?.()
       return state
+    },
+    issueRecoveryKey: async (...args: Parameters<typeof vault.issueRecoveryKey>) => {
+      const issued = await vault.issueRecoveryKey(...args)
+      await hooks.whileIssuingRecovery?.()
+      return issued
     },
   }
 })
@@ -448,6 +454,72 @@ describe('Account and encryption', () => {
     await user.click(screen.getByRole('button', { name: 'Lock now' }))
     await recover(recoveryKey)
     expect(await screen.findByRole('alert')).toHaveTextContent('already been used or replaced')
+  })
+
+  it('does not overwrite a recovery key replaced while recovery is in progress', async () => {
+    seedPolicy()
+    const user = userEvent.setup()
+    await createAccount(user)
+    const recoveryKey = document.querySelector('.recovery-key')!.textContent!
+    await user.click(screen.getByRole('button', { name: 'I have kept my recovery key' }))
+    await user.click(screen.getByRole('button', { name: 'Lock now' }))
+
+    let release!: () => void
+    let started!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const began = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    hooks.whileIssuingRecovery = async () => {
+      started()
+      await pending
+    }
+
+    try {
+      await user.click(await screen.findByRole('button', { name: 'Use my recovery key' }))
+      await user.type(screen.getByLabelText('Recovery key'), recoveryKey)
+      await user.type(screen.getByLabelText('New password'), 'a different password')
+      await user.type(screen.getByLabelText('Confirm new password'), 'a different password')
+      await user.click(screen.getByRole('button', { name: 'Set the new password' }))
+      await began
+
+      const vault = await vi.importActual<typeof import('../src/state/vault')>(
+        '../src/state/vault',
+      )
+      const before = JSON.parse(localStorage.getItem(ACCOUNT_KEY)!)
+      const dataKey = await vault.unlockWithRecoveryKey(before, recoveryKey)
+      expect(dataKey).not.toBeNull()
+      const replaced = await vault.issueRecoveryKey(
+        before,
+        dataKey!,
+        new Date(before.recovery.createdAt),
+      )
+      expect(replaced.account.recovery?.createdAt).toBe(before.recovery.createdAt)
+      localStorage.setItem(ACCOUNT_KEY, JSON.stringify(replaced.account))
+      await act(async () => {
+        window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNT_KEY }))
+      })
+
+      hooks.whileIssuingRecovery = undefined
+      await act(async () => {
+        release()
+      })
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('account changed')
+      const stored = JSON.parse(localStorage.getItem(ACCOUNT_KEY)!)
+      expect(stored).toEqual(replaced.account)
+      expect(stored.recovery).toEqual(replaced.account.recovery)
+      expect(stored.password).toEqual(before.password)
+      expect(await vault.unlockWithRecoveryKey(stored, replaced.recoveryKey)).not.toBeNull()
+      expect(await vault.unlockWithRecoveryKey(stored, recoveryKey)).toBeNull()
+      expect(await vault.unlockWithPassword(stored, PASSWORD)).not.toBeNull()
+      expect(await vault.unlockWithPassword(stored, 'a different password')).toBeNull()
+    } finally {
+      hooks.whileIssuingRecovery = undefined
+      release()
+    }
   })
 
   it('says when passkeys are not available in this browser', async () => {

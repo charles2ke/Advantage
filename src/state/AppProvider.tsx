@@ -399,7 +399,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
         // Checked first, so that the old password is only replaced when the data can be read.
         await readVault(key)
         const stored = loadAccount(browserStorage())
-        if (lifecycle.current !== generation || !stored || !sameAccount(stored, account)) {
+        if (
+          lifecycle.current !== generation ||
+          !stored ||
+          !sameAccount(stored, account) ||
+          stored.recovery?.createdAt !== account.recovery?.createdAt ||
+          stored.recovery?.key.iv !== account.recovery?.key.iv ||
+          stored.recovery?.key.data !== account.recovery?.key.data
+        ) {
           throw new VaultError('The account changed while unlocking. Try again.')
         }
         const updated = { ...issued.account, passkeys: stored.passkeys }
