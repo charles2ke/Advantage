@@ -341,7 +341,8 @@ monitoring are in place.
 | `POST /api/quotes/:id/accept`, `DELETE /api/quotes/:id` | any | Buy a quote, or discard it |
 | `GET /api/policies?status=&q=` | any | List and search policies |
 | `GET /api/policies/:policyNumber` | any | A policy and its claims |
-| `POST /api/policies/:policyNumber/renew`, `.../cancel` | any | Renew or cancel a policy |
+| `POST /api/policies/:policyNumber/cancel/preview`, `.../renew/preview` | any | Preview the cancellation balance or complete renewal terms and price |
+| `POST /api/policies/:policyNumber/cancel`, `.../renew` | any | Cancel with `{ "agreedBalance" }`, or renew with `{ "agreedPremium": <renewal preview> }` |
 | `POST /api/policies/:policyNumber/adjustments/preview`, `.../adjustments` | any | Price a change to a policy, or make it |
 | `POST /api/policies/:policyNumber/payments`, `PUT .../payment-method` | any | Record a payment, or set the payment method |
 | `GET /api/notifications`, `POST /api/notifications/dismiss` | any | List reminders, or dismiss them |
@@ -351,6 +352,13 @@ monitoring are in place.
 | `GET /api/settings` | any | Read the platform settings |
 | `PUT /api/settings` | operator | Replace the platform settings |
 | `GET /api/backup`, `POST /api/backup` | operator | Download a backup, or restore one (the same format as the admin portal) |
+
+Cancellation and renewal previews are read-only and serialized with policy changes. When confirming,
+the client sends the preview it agreed to; the API recalculates inside the serialized mutation and
+returns 422 if the balance, full premium breakdown (including monthly loading and payment
+frequency), dates or insured terms have changed. Preview again and ask the customer to confirm the
+updated result. Renewal uses the server's execution time for the new term; for an already-lapsed
+policy, differences within the same displayed calendar day do not invalidate the confirmation.
 
 Errors are returned as `{ "errors": [...] }` with the messages the app shows: 400 for a malformed
 request, 401 without a valid token, 403 for something only the operator can do, 404 for an unknown record, 409 when the platform rules refuse a

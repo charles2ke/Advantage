@@ -3,6 +3,7 @@ import type { ClaimAttachment } from '../domain/types'
 import type { AppAction } from './appReducer'
 import { coerceState, type AppState } from './storage'
 import type { AdjustmentPreview, PolicyAdjustment } from '../domain/adjustments'
+import type { RenewalPreview as PolicyRenewalPreview } from '../domain/policies'
 
 /** A customer signed in to an Advantage API server. */
 export interface RemoteSession {
@@ -208,6 +209,95 @@ export async function previewPolicyAdjustment(
   return preview as unknown as AdjustmentPreview
 }
 
+export interface CancellationPreview {
+  balance: number
+  refund: number
+  claimMade: boolean
+  previewedAt: string
+}
+
+export async function previewPolicyCancellation(
+  session: RemoteSession,
+  policyNumber: string,
+): Promise<CancellationPreview> {
+  const { preview } = await sendJson(session, {
+    method: 'POST',
+    path: `/policies/${encodeURIComponent(policyNumber)}/cancel/preview`,
+  })
+  if (
+    !isRecord(preview) ||
+    typeof preview.balance !== 'number' ||
+    typeof preview.refund !== 'number' ||
+    typeof preview.claimMade !== 'boolean' ||
+    typeof preview.previewedAt !== 'string'
+  ) {
+    throw new RemoteError(200, 'The answer did not come from an Advantage server.')
+  }
+  return preview as unknown as CancellationPreview
+}
+
+export async function previewPolicyRenewal(
+  session: RemoteSession,
+  policyNumber: string,
+): Promise<PolicyRenewalPreview> {
+  const { preview } = await sendJson(session, {
+    method: 'POST',
+    path: `/policies/${encodeURIComponent(policyNumber)}/renew/preview`,
+  })
+  if (!isRecord(preview)) {
+    throw new RemoteError(200, 'The answer did not come from an Advantage server.')
+  }
+  const premium = preview.premium
+  const terms = preview.terms
+  if (!isRecord(premium) || !isRecord(terms)) {
+    throw new RemoteError(200, 'The answer did not come from an Advantage server.')
+  }
+  const holder = terms.holder
+  const coverageIds = terms.coverageIds
+  const riskAnswers = terms.riskAnswers
+  const additionalPeople = terms.additionalPeople
+  const validAdditionalPeople =
+    additionalPeople === undefined ||
+    (Array.isArray(additionalPeople) &&
+      additionalPeople.every(
+        (person) =>
+          isRecord(person) &&
+          typeof person.fullName === 'string' &&
+          typeof person.dateOfBirth === 'string',
+      ))
+  if (
+    typeof premium.base !== 'number' ||
+    typeof premium.riskAdjustment !== 'number' ||
+    typeof premium.coverageAdditions !== 'number' ||
+    typeof premium.excessAdjustment !== 'number' ||
+    typeof premium.loyaltyDiscount !== 'number' ||
+    typeof premium.netPremium !== 'number' ||
+    typeof premium.tax !== 'number' ||
+    typeof premium.total !== 'number' ||
+    typeof premium.monthly !== 'number' ||
+    typeof preview.previewedAt !== 'string' ||
+    typeof preview.lapsed !== 'boolean' ||
+    typeof preview.startDate !== 'string' ||
+    typeof preview.endDate !== 'string' ||
+    (preview.paymentFrequency !== 'annual' && preview.paymentFrequency !== 'monthly') ||
+    typeof terms.productId !== 'string' ||
+    !isRecord(holder) ||
+    typeof holder.fullName !== 'string' ||
+    typeof holder.email !== 'string' ||
+    typeof holder.dateOfBirth !== 'string' ||
+    typeof holder.postcode !== 'string' ||
+    typeof terms.sumInsured !== 'number' ||
+    typeof terms.excess !== 'number' ||
+    !Array.isArray(coverageIds) ||
+    !coverageIds.every((id: unknown) => typeof id === 'string') ||
+    !isRecord(riskAnswers) ||
+    !validAdditionalPeople
+  ) {
+    throw new RemoteError(200, 'The answer did not come from an Advantage server.')
+  }
+  return preview as unknown as PolicyRenewalPreview
+}
+
 /**
  * The request that makes a change on the server, or undefined for changes only an operator makes.
  * `policyNumber` finds the number the server gave a policy, which can differ from the one shown
@@ -233,9 +323,17 @@ export function requestForAction(
     case 'quote/discarded':
       return { method: 'DELETE', path: `/quotes/${encodeURIComponent(action.quoteId)}` }
     case 'policy/cancelled':
-      return { method: 'POST', path: policyPath(action.policyId, 'cancel') }
+      return {
+        method: 'POST',
+        path: policyPath(action.policyId, 'cancel'),
+        json: { agreedBalance: action.agreedBalance },
+      }
     case 'policy/renewed':
-      return { method: 'POST', path: policyPath(action.policyId, 'renew') }
+      return {
+        method: 'POST',
+        path: policyPath(action.policyId, 'renew'),
+        json: { agreedPremium: action.agreedPremium },
+      }
     case 'policy/adjusted':
       return {
         method: 'POST',

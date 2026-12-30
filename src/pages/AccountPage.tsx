@@ -293,6 +293,7 @@ function AccountDetails({ created }: { created: { filesEncrypted: boolean } | nu
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [locking, setLocking] = useState(false)
   const [lockFailed, setLockFailed] = useState(false)
+  const [lockProblem, setLockProblem] = useState<string | null>(null)
   const supported = isPasskeySupported()
 
   if (!account) {
@@ -325,8 +326,24 @@ function AccountDetails({ created }: { created: { filesEncrypted: boolean } | nu
 
   async function tryLock() {
     setLocking(true)
-    setLockFailed(!(await lock()))
-    setLocking(false)
+    setLockProblem(null)
+    setLockFailed(false)
+    try {
+      setLockFailed(!(await lock()))
+    } catch (error) {
+      setLockProblem(message(error))
+    } finally {
+      setLocking(false)
+    }
+  }
+
+  function discardChangesAndLock() {
+    try {
+      discardAndLock()
+    } catch (error) {
+      setLockFailed(false)
+      setLockProblem(message(error))
+    }
   }
 
   return (
@@ -354,12 +371,13 @@ function AccountDetails({ created }: { created: { filesEncrypted: boolean } | nu
         <button type="button" className="button button--secondary" onClick={() => void tryLock()} disabled={locking}>
           {locking ? 'Saving before locking…' : 'Lock now'}
         </button>
+        {lockProblem && <div className="alert alert--error" role="alert">{lockProblem}</div>}
         {lockFailed && (
           <ConfirmPanel
             label="Unsaved changes"
             actions={
               <>
-                <button type="button" className="button button--danger" onClick={discardAndLock}>
+                <button type="button" className="button button--danger" onClick={discardChangesAndLock}>
                   Discard unsaved changes and lock
                 </button>
                 <button type="button" className="button button--secondary" onClick={() => setLockFailed(false)}>

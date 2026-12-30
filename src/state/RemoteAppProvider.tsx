@@ -27,9 +27,37 @@ interface RemoteAppProviderProps {
   children: ReactNode
 }
 
+function canReplayAcknowledged(action: AppAction | undefined): boolean {
+  if (!action) {
+    return false
+  }
+  return (
+    action.type === 'quote/discarded' ||
+    action.type === 'policy/payment-method-set' ||
+    action.type === 'notifications/dismissed'
+  )
+}
+
+function acknowledgedActionIsPresent(state: AppState, action: AppAction): boolean {
+  switch (action.type) {
+    case 'quote/discarded':
+      return !state.quotes.some((quote) => quote.id === action.quoteId)
+    case 'policy/payment-method-set':
+      return (
+        JSON.stringify(state.policies.find((policy) => policy.id === action.policyId)?.paymentMethod) ===
+        JSON.stringify(action.method)
+      )
+    case 'notifications/dismissed':
+      return action.ids.every((id) => state.dismissedNotifications.includes(id))
+    default:
+      return true
+  }
+}
+
 /**
  * Supplies the signed-in customer's records from an API server. Changes are shown at once,
- * using the same rules as the server, then replaced by the server's own answer.
+ * using the same rules as the server when safe; server-derived changes wait for the refreshed
+ * answer so locally guessed IDs and rated data are never treated as authoritative.
  */
 export function RemoteAppProvider({
   session,
@@ -41,10 +69,17 @@ export function RemoteAppProvider({
 }: RemoteAppProviderProps) {
   const [state, setState] = useState<AppState | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [refreshError, setRefreshError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   // What is on screen, and what the server last said.
   const shown = useRef<AppState | null>(null)
   const confirmed = useRef<AppState | null>(null)
+  // The latest server-confirmed checkpoint plus only writes the server acknowledged.
+  const acknowledgedState = useRef<AppState | null>(null)
+  const acknowledgedActions = useRef<AppAction[]>([])
+  const pendingQuotes = useRef(new Set<string>())
+  const authorityPending = useRef(false)
+  const hasAcknowledgedWrite = useRef(false)
   const waiting = useRef(0)
   /** Counts the changes made, to recognise answers that are out of date. */
   const changes = useRef(0)
@@ -55,9 +90,13 @@ export function RemoteAppProvider({
   }, [])
 
   const report = useCallback(
-    (error: unknown) => {
+    (error: unknown, preserveEditor = false) => {
       if (error instanceof RemoteError && error.status === 401) {
-        onExpired()
+        if (preserveEditor) {
+          onProblem('Your online session has ended. Sign out and sign in again to continue.')
+        } else {
+          onExpired()
+        }
       } else {
         onProblem(error instanceof Error ? error.message : 'Something went wrong. Try again.')
       }
@@ -69,7 +108,10 @@ export function RemoteAppProvider({
   const enqueue = useCallback(
     (
       request: () => Promise<void>,
-      { refreshAfter = true }: { refreshAfter?: boolean } = {},
+      {
+        refreshAfter = true,
+        action,
+      }: { refreshAfter?: boolean; action?: AppAction } = {},
     ): Promise<void> => {
       if (refreshAfter) {
         waiting.current += 1
@@ -77,24 +119,122 @@ export function RemoteAppProvider({
       }
       return runInOrder(async () => {
         let failed = false
+        let completed = false
         try {
           await request()
+          completed = true
         } catch (error) {
           failed = true
           throw error
         } finally {
           let refreshed = false
+          let adoptFetchedState = false
           if (refreshAfter) {
+            if (completed && action) {
+              hasAcknowledgedWrite.current = true
+              if (action.type === 'quote/created') {
+                pendingQuotes.current.add(action.id)
+                authorityPending.current = true
+              } else if (canReplayAcknowledged(action)) {
+                const checkpoint =
+                  acknowledgedState.current ?? confirmed.current ?? shown.current
+                if (checkpoint) {
+                  acknowledgedActions.current = acknowledgedActions.current.filter(
+                    (previous) =>
+                      acknowledgedActionIsPresent(checkpoint, previous) &&
+                      !(
+                        action.type === 'policy/payment-method-set' &&
+                        previous.type === 'policy/payment-method-set' &&
+                        previous.policyId === action.policyId
+                      ),
+                  )
+                }
+                acknowledgedActions.current.push(action)
+                if (checkpoint) {
+                  const accepted = appReducer(checkpoint, action)
+                  if (accepted !== checkpoint) {
+                    acknowledgedState.current = accepted
+                  }
+                }
+              } else {
+                authorityPending.current = true
+              }
+            }
+            let next: AppState | null = null
             try {
-              confirmed.current = await fetchState(session)
+              next = await fetchState(session)
               refreshed = true
-            } catch {
-              // The next request, or returning to the page, tries again.
+              if (completed && next) {
+                for (const id of pendingQuotes.current) {
+                  if (next.quotes.some((quote) => quote.id === id)) {
+                    pendingQuotes.current.delete(id)
+                  }
+                }
+                const includesAcknowledgedActions = acknowledgedActions.current.every((savedAction) =>
+                  acknowledgedActionIsPresent(next!, savedAction),
+                )
+                if (pendingQuotes.current.size === 0 && includesAcknowledgedActions) {
+                  acknowledgedActions.current = []
+                  confirmed.current = next
+                  acknowledgedState.current = next
+                  authorityPending.current = false
+                  setRefreshError(null)
+                  adoptFetchedState = true
+                } else {
+                  if (pendingQuotes.current.size > 0) {
+                    authorityPending.current = true
+                    setRefreshError(
+                      'The server saved your quote, but its priced details could not be loaded. Try again.',
+                    )
+                  } else {
+                    setRefreshError(
+                      'Your change was saved, but the refreshed records did not include all saved changes. They have been kept on screen. Try again.',
+                    )
+                  }
+                }
+              } else if (failed && next && pendingQuotes.current.size === 0) {
+                const includesAcknowledgedActions = acknowledgedActions.current.every((savedAction) =>
+                  acknowledgedActionIsPresent(next!, savedAction),
+                )
+                if (!hasAcknowledgedWrite.current && includesAcknowledgedActions) {
+                  confirmed.current = next
+                  acknowledgedState.current = next
+                  authorityPending.current = false
+                  setRefreshError(null)
+                  adoptFetchedState = true
+                } else {
+                  setRefreshError(
+                    'The change was rejected. Earlier saved changes were kept because the refreshed records did not confirm them. Try refreshing again.',
+                  )
+                }
+              }
+            } catch (error) {
+              if (
+                completed &&
+                (!action || (action.type !== 'quote/created' && !canReplayAcknowledged(action)))
+              ) {
+                authorityPending.current = true
+              }
+              const detail =
+                error instanceof Error ? error.message : 'The records could not be refreshed.'
+              const message = completed
+                ? action?.type === 'quote/created'
+                  ? `The server saved your quote, but its priced details could not be loaded. Try again. ${detail}`
+                  : canReplayAcknowledged(action)
+                    ? `Your change was saved, but the latest records could not be loaded. Try again. ${detail}`
+                    : `Your change was saved, but the latest records could not be loaded. Actions are paused until refresh succeeds. Try again. ${detail}`
+                : detail
+              setRefreshError(message)
             }
             waiting.current -= 1
-            // A refused change is taken back; one that was kept stays even if the refresh failed.
-            if (waiting.current === 0 && confirmed.current && (refreshed || failed)) {
-              show(confirmed.current)
+            if (waiting.current === 0) {
+              if (adoptFetchedState && refreshed && next && pendingQuotes.current.size === 0) {
+                show(next)
+              } else if (acknowledgedState.current) {
+                show(acknowledgedState.current)
+              } else if (confirmed.current && failed) {
+                show(confirmed.current)
+              }
             }
           }
         }
@@ -104,25 +244,54 @@ export function RemoteAppProvider({
   )
 
   /** Brings in changes made elsewhere, such as a claim an operator has settled. */
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (): Promise<boolean> => {
     if (waiting.current > 0) {
-      return
+      return false
     }
     const version = changes.current
     try {
       const next = await fetchState(session)
       // An answer from before a change made meanwhile would take that change off the screen.
       if (version === changes.current) {
-        confirmed.current = next
-        show(next)
-        setLoadError(null)
+        for (const id of pendingQuotes.current) {
+          if (next.quotes.some((quote) => quote.id === id)) {
+            pendingQuotes.current.delete(id)
+          }
+        }
+        if (pendingQuotes.current.size === 0) {
+          acknowledgedActions.current = []
+          confirmed.current = next
+          acknowledgedState.current = next
+          authorityPending.current = false
+          show(next)
+          setRefreshError(null)
+          setLoadError(null)
+          return true
+        }
+        authorityPending.current = true
+        setRefreshError(
+          'The server saved your quote, but its priced details could not be loaded. Try again.',
+        )
+        if (acknowledgedState.current) {
+          show(acknowledgedState.current)
+        }
+        return false
       }
+      return false
     } catch (error) {
       if (error instanceof RemoteError && error.status === 401) {
         onExpired()
-      } else if (!shown.current) {
-        setLoadError(error instanceof Error ? error.message : 'The records could not be read.')
+      } else {
+        const detail = error instanceof Error ? error.message : 'The records could not be read.'
+        const message = authorityPending.current
+          ? `A change was saved, but the latest records could not be loaded. Actions are paused until refresh succeeds. Try again. ${detail}`
+          : detail
+        setRefreshError(message)
+        if (!shown.current) {
+          setLoadError(message)
+        }
       }
+      return false
     }
   }, [onExpired, session, show])
 
@@ -137,46 +306,83 @@ export function RemoteAppProvider({
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [attempt, refresh])
 
-  const dispatch = useCallback(
-    (action: AppAction) => {
+  const enqueueAction = useCallback(
+    (action: AppAction): Promise<void> | undefined => {
+      if (authorityPending.current || waiting.current > 0) {
+        return undefined
+      }
       const before = shown.current
       if (!before) {
-        return
+        return undefined
       }
       const policyNumber = (id: string) => {
         const byId = (policy: { id: string }) => policy.id === id
         return (confirmed.current?.policies.find(byId) ?? before.policies.find(byId))?.policyNumber ?? id
       }
       if (!requestForAction(action, policyNumber)) {
-        return
+        return undefined
       }
       const after = appReducer(before, action)
-      if (after === before) {
-        return
+      if (after === before && action.type !== 'policy/renewed') {
+        return undefined
       }
       // A remote quote is not shown until the server has priced and saved it. This also keeps
       // the purchase action unavailable until the authoritative quote is in the app state.
-      if (action.type !== 'quote/created') {
+      if (after !== before && canReplayAcknowledged(action)) {
         show(after)
       }
       const claimed =
         action.type === 'claim/created'
           ? before.policies.find((policy) => policy.policyNumber === action.input.policyNumber)
           : undefined
-      enqueue(async () => {
+      return enqueue(async () => {
         const settled: AppAction =
           action.type === 'claim/created' && claimed
             ? { ...action, input: { ...action.input, policyNumber: policyNumber(claimed.id) } }
             : action
         await sendAction(session, requestForAction(settled, policyNumber)!)
-      }).catch(report)
+      }, { action })
     },
-    [enqueue, report, session, show],
+    [enqueue, session, show],
+  )
+
+  const dispatchAndWait = useCallback(
+    (action: AppAction) => {
+      const pending = enqueueAction(action)
+      if (!pending) {
+        return Promise.reject(
+          new Error('This change was not submitted. Refresh your records and try again.'),
+        )
+      }
+      return pending.catch((error: unknown) => {
+        report(error, true)
+        throw error
+      })
+    },
+    [enqueueAction, report],
+  )
+
+  const dispatch = useCallback(
+    (action: AppAction) => {
+      const pending = enqueueAction(action)
+      if (pending) {
+        void pending.catch(report)
+      }
+    },
+    [enqueueAction, report],
   )
 
   const appValue = useMemo<AppContextValue>(
-    () => ({ state: state ?? emptyState, dispatch, saveFailed: false, replaceAndSave: async () => false }),
-    [dispatch, state],
+    () => ({
+      state: state ?? emptyState,
+      dispatch,
+      dispatchAndWait,
+      refreshError,
+      retryRefresh: refresh,
+      saveFailed: false,
+      replaceAndSave: async () => false,
+    }),
+    [dispatch, dispatchAndWait, refresh, refreshError, state],
   )
 
   const evidenceValue = useMemo<EvidenceContextValue>(

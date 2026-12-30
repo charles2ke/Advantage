@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createApiServer, rateLimitKey, type ApiOptions } from '../server/app'
-import { fileStore, memoryStore, readServerState, type StateStore } from '../server/store'
+import { fileStore, memoryStore, readServerState, type ServerState, type StateStore } from '../server/store'
 import { defaultSettings } from '../src/domain/settings'
 import { emptyState } from '../src/state/storage'
 
@@ -55,9 +55,13 @@ function post(body: unknown, method = 'POST'): RequestInit {
   return { method, headers: json, body: JSON.stringify(body) }
 }
 
-async function buyPolicy(api: Awaited<ReturnType<typeof start>>) {
+async function buyPolicy(
+  api: Awaited<ReturnType<typeof start>>,
+  frequency?: 'annual' | 'monthly',
+) {
   const { quote } = await (await api.call('/api/quotes', post(quoteRequest))).json()
-  const { policy } = await (await api.call(`/api/quotes/${quote.id}/accept`, { method: 'POST' })).json()
+  const acceptance = frequency ? post({ frequency }) : { method: 'POST' }
+  const { policy } = await (await api.call(`/api/quotes/${quote.id}/accept`, acceptance)).json()
   return { quote, policy }
 }
 
@@ -186,18 +190,174 @@ describe('API server', () => {
   it('cancels with a refund and renews inside the renewal window', async () => {
     const api = await start()
     const { policy } = await buyPolicy(api)
-    expect((await api.call(`/api/policies/${policy.policyNumber}/renew`, { method: 'POST' })).status).toBe(409)
+    expect(
+      (
+        await api.call(`/api/policies/${policy.policyNumber}/renew/preview`, {
+          method: 'POST',
+        })
+      ).status,
+    ).toBe(409)
 
     clock = new Date('2027-02-20T09:30:00.000Z')
-    const renewed = await api.call(`/api/policies/${policy.policyNumber}/renew`, { method: 'POST' })
+    const firstRenewal = await (
+      await api.call(`/api/policies/${policy.policyNumber}/renew/preview`, { method: 'POST' })
+    ).json()
+    const changedSettings = await api.call(
+      '/api/settings',
+      post({ ...defaultSettings, taxRate: 0.2 }, 'PUT'),
+    )
+    expect(changedSettings.status).toBe(200)
+    const staleRenewal = await api.call(
+      `/api/policies/${policy.policyNumber}/renew`,
+      post({ agreedPremium: firstRenewal.preview }),
+    )
+    expect(staleRenewal.status).toBe(422)
+    const unchanged = await api.call(`/api/policies/${policy.policyNumber}`)
+    expect(unchanged.status).toBe(200)
+    expect((await unchanged.json()).policy.endDate).toBe(policy.endDate)
+
+    const renewal = await (
+      await api.call(`/api/policies/${policy.policyNumber}/renew/preview`, { method: 'POST' })
+    ).json()
+    const renewed = await api.call(
+      `/api/policies/${policy.policyNumber}/renew`,
+      post({ agreedPremium: renewal.preview }),
+    )
     expect(renewed.status).toBe(200)
     expect((await renewed.json()).policy.endDate).toBe('2028-03-01T09:30:00.000Z')
 
-    const cancelled = await api.call(`/api/policies/${policy.policyNumber}/cancel`, { method: 'POST' })
+    const firstCancellation = await (
+      await api.call(`/api/policies/${policy.policyNumber}/cancel/preview`, { method: 'POST' })
+    ).json()
+    clock = new Date('2027-02-25T09:30:00.000Z')
+    const staleCancellation = await api.call(
+      `/api/policies/${policy.policyNumber}/cancel`,
+      post({ agreedBalance: firstCancellation.preview.balance }),
+    )
+    expect(staleCancellation.status).toBe(422)
+    const cancellation = await (
+      await api.call(`/api/policies/${policy.policyNumber}/cancel/preview`, { method: 'POST' })
+    ).json()
+    const cancelled = await api.call(
+      `/api/policies/${policy.policyNumber}/cancel`,
+      post({ agreedBalance: cancellation.preview.balance }),
+    )
     expect(cancelled.status).toBe(200)
-    // The renewed period in full, and the unused days of the one still running.
-    expect((await cancelled.json()).policy).toMatchObject({ status: 'cancelled', refund: 96.4 })
-    expect((await api.call(`/api/policies/${policy.policyNumber}/cancel`, { method: 'POST' })).status).toBe(409)
+    expect((await cancelled.json()).policy).toMatchObject({
+      status: 'cancelled',
+      refund: cancellation.preview.refund,
+    })
+    expect(
+      (
+        await api.call(
+          `/api/policies/${policy.policyNumber}/cancel`,
+          post({ agreedBalance: cancellation.preview.balance }),
+        )
+      ).status,
+    ).toBe(409)
+  })
+
+  it('confirms the monthly-loaded renewal breakdown and uses execution time for a lapsed renewal', async () => {
+    const api = await start()
+    const { policy } = await buyPolicy(api, 'monthly')
+    clock = new Date('2027-02-20T09:30:00.000Z')
+    const malformed = await api.call(
+      `/api/policies/${policy.policyNumber}/renew`,
+      post({
+        agreedPremium: {
+          lapsed: 'false',
+          startDate: {},
+          endDate: [],
+          premium: {},
+          terms: null,
+        },
+      }),
+    )
+    expect(malformed.status).toBe(422)
+    const original = await (
+      await api.call(`/api/policies/${policy.policyNumber}/renew/preview`, { method: 'POST' })
+    ).json()
+
+    const changedSettings = await api.call(
+      '/api/settings',
+      post({ ...defaultSettings, monthlyLoading: 0.2 }, 'PUT'),
+    )
+    expect(changedSettings.status).toBe(200)
+    const stale = await api.call(
+      `/api/policies/${policy.policyNumber}/renew`,
+      post({ agreedPremium: original.preview }),
+    )
+    expect(stale.status).toBe(422)
+
+    const fresh = await (
+      await api.call(`/api/policies/${policy.policyNumber}/renew/preview`, { method: 'POST' })
+    ).json()
+    expect(fresh.preview.premium.total).toBe(original.preview.premium.total)
+    expect(fresh.preview.premium.monthly).not.toBe(original.preview.premium.monthly)
+
+    clock = new Date('2027-03-02T09:30:00.000Z')
+    const lapsed = await (
+      await api.call(`/api/policies/${policy.policyNumber}/renew/preview`, { method: 'POST' })
+    ).json()
+    expect(lapsed.preview.lapsed).toBe(true)
+    clock = new Date('2027-03-02T09:31:00.000Z')
+    const renewed = await api.call(
+      `/api/policies/${policy.policyNumber}/renew`,
+      post({ agreedPremium: lapsed.preview }),
+    )
+    expect(renewed.status).toBe(200)
+    expect((await renewed.json()).policy.startDate).toBe(clock.toISOString())
+  })
+
+  it('rejects a renewal preview when a new policy changes the loyalty discount', async () => {
+    const api = await start()
+    const { policy } = await buyPolicy(api)
+    clock = new Date('2027-02-20T09:30:00.000Z')
+    const previous = await (
+      await api.call(`/api/policies/${policy.policyNumber}/renew/preview`, { method: 'POST' })
+    ).json()
+
+    await buyPolicy(api)
+    const rejected = await api.call(
+      `/api/policies/${policy.policyNumber}/renew`,
+      post({ agreedPremium: previous.preview }),
+    )
+    expect(rejected.status).toBe(422)
+    const after = await (
+      await api.call(`/api/policies/${policy.policyNumber}/renew/preview`, { method: 'POST' })
+    ).json()
+    expect(after.preview.premium.loyaltyDiscount).toBeGreaterThan(
+      previous.preview.premium.loyaltyDiscount,
+    )
+    expect((await (await api.call(`/api/policies/${policy.policyNumber}`)).json()).policy.endDate)
+      .toBe(policy.endDate)
+  })
+
+  it('preserves the established refund for cancellation after an early renewal', async () => {
+    const api = await start()
+    const { policy } = await buyPolicy(api)
+    clock = new Date('2027-02-20T09:30:00.000Z')
+
+    const renewal = await (
+      await api.call(`/api/policies/${policy.policyNumber}/renew/preview`, { method: 'POST' })
+    ).json()
+    expect(
+      (
+        await api.call(
+          `/api/policies/${policy.policyNumber}/renew`,
+          post({ agreedPremium: renewal.preview }),
+        )
+      ).status,
+    ).toBe(200)
+    const cancellation = await (
+      await api.call(`/api/policies/${policy.policyNumber}/cancel/preview`, { method: 'POST' })
+    ).json()
+    const cancelled = await api.call(
+      `/api/policies/${policy.policyNumber}/cancel`,
+      post({ agreedBalance: cancellation.preview.balance }),
+    )
+
+    expect((await cancelled.json()).policy.refund).toBe(96.4)
   })
 
   it('validates and saves settings', async () => {
@@ -346,6 +506,14 @@ describe('fileStore', () => {
       ],
     })
     expect(state?.sequences).toEqual({ quote: 8, policy: 12, claim: 5 })
+  })
+
+  it('reconciles references in a large book without overflowing function arguments', () => {
+    const quotes = Array.from({ length: 150_000 }, (_, index) => ({
+      reference: `QT-${index + 1}`,
+    })) as unknown as ServerState['quotes']
+
+    expect(memoryStore({ ...emptyState, quotes }).saved.sequences.quote).toBe(150_000)
   })
 
   it('keeps the data between restarts in a file only the owner can read', async () => {

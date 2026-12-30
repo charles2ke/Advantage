@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import { PaymentMethodFields } from '../components/PaymentMethodFields'
 import { getProduct } from '../domain/catalog'
 import { formatCurrency, formatDate } from '../domain/format'
@@ -14,7 +14,7 @@ import {
   type PaymentMethodDraft,
 } from '../domain/payments'
 import { policyPeriods } from '../domain/periods'
-import type { PaymentMethod, Policy } from '../domain/types'
+import type { Instalment, PaymentMethod, Policy } from '../domain/types'
 import { navigate } from '../router'
 import { useApp } from '../state/AppContext'
 
@@ -56,10 +56,37 @@ export function PaymentsPage({ policyNumber }: { policyNumber?: string }) {
 }
 
 function PolicyPayments({ policy }: { policy: Policy }) {
-  const { dispatch } = useApp()
+  const { dispatchAndWait } = useApp()
   const [notice, setNotice] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [pendingPayments, setPendingPayments] = useState<Set<string>>(() => new Set())
+  const pendingRef = useRef(new Set<string>())
   const now = new Date()
   const owed = outstandingInstalments(policy, now).reduce((sum, { amount }) => sum + amount, 0)
+
+  async function recordPayment(instalment: Instalment) {
+    if (pendingRef.current.has(instalment.id)) {
+      return
+    }
+    pendingRef.current.add(instalment.id)
+    setPendingPayments(new Set(pendingRef.current))
+    setNotice(null)
+    setError(null)
+    try {
+      await dispatchAndWait({
+        type: 'payment/made',
+        policyId: policy.id,
+        instalmentId: instalment.id,
+        now: new Date().toISOString(),
+      })
+      setNotice(`Payment of ${formatCurrency(instalment.amount)} recorded.`)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'The payment could not be recorded.')
+    } finally {
+      pendingRef.current.delete(instalment.id)
+      setPendingPayments(new Set(pendingRef.current))
+    }
+  }
 
   return (
     <section className="card section" aria-label={`Payments for ${policy.policyNumber}`}>
@@ -75,6 +102,11 @@ function PolicyPayments({ policy }: { policy: Policy }) {
       {notice && (
         <div className="alert alert--success" role="status">
           {notice}
+        </div>
+      )}
+      {error && (
+        <div className="alert alert--error" role="alert">
+          {error}
         </div>
       )}
       {policyPeriods(policy)
@@ -124,19 +156,10 @@ function PolicyPayments({ policy }: { policy: Policy }) {
                                   type="button"
                                   className="button button--small"
                                   aria-label={`Pay ${formatCurrency(instalment.amount)}, ${instalment.description}`}
-                                  onClick={() => {
-                                    dispatch({
-                                      type: 'payment/made',
-                                      policyId: policy.id,
-                                      instalmentId: instalment.id,
-                                      now: new Date().toISOString(),
-                                    })
-                                    setNotice(
-                                      `Payment of ${formatCurrency(instalment.amount)} recorded.`,
-                                    )
-                                  }}
+                                  disabled={pendingPayments.has(instalment.id)}
+                                  onClick={() => void recordPayment(instalment)}
                                 >
-                                  Pay now
+                                  {pendingPayments.has(instalment.id) ? 'Recording…' : 'Pay now'}
                                 </button>
                               )}
                             </td>
@@ -166,25 +189,39 @@ function PolicyPayments({ policy }: { policy: Policy }) {
 }
 
 function PaymentMethodForm({ policy, onSaved }: { policy: Policy; onSaved: () => void }) {
-  const { dispatch } = useApp()
+  const { dispatchAndWait } = useApp()
   const [draft, setDraft] = useState<PaymentMethodDraft | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const savingRef = useRef(false)
 
-  function save(event: FormEvent) {
+  async function save(event: FormEvent) {
     event.preventDefault()
+    if (savingRef.current) {
+      return
+    }
     const method = draft as PaymentMethod
     if (!isPaymentMethod(method)) {
       setError('Choose a card or bank account and enter its last four digits.')
       return
     }
-    dispatch({ type: 'policy/payment-method-set', policyId: policy.id, method })
-    setDraft(null)
+    savingRef.current = true
+    setSaving(true)
     setError(null)
-    onSaved()
+    try {
+      await dispatchAndWait({ type: 'policy/payment-method-set', policyId: policy.id, method })
+      setDraft(null)
+      onSaved()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'The payment method could not be saved.')
+    } finally {
+      savingRef.current = false
+      setSaving(false)
+    }
   }
 
   return (
-    <form onSubmit={save} noValidate>
+    <form onSubmit={(event) => void save(event)} noValidate>
       <h3>Payment method</h3>
       <p>{describePaymentMethod(policy.paymentMethod)}</p>
       {error && (
@@ -193,15 +230,16 @@ function PaymentMethodForm({ policy, onSaved }: { policy: Policy; onSaved: () =>
         </div>
       )}
       {draft ? (
-        <>
+        <fieldset disabled={saving} style={{ border: 0, padding: 0, margin: 0 }}>
           <PaymentMethodFields id={`method-${policy.id}`} value={draft} onChange={setDraft} />
           <div className="button-row">
-            <button type="submit" className="button">
-              Save payment method
+            <button type="submit" className="button" disabled={saving}>
+              {saving ? 'Saving…' : 'Save payment method'}
             </button>
             <button
               type="button"
               className="button button--secondary"
+              disabled={saving}
               onClick={() => {
                 setDraft(null)
                 setError(null)
@@ -210,7 +248,7 @@ function PaymentMethodForm({ policy, onSaved }: { policy: Policy; onSaved: () =>
               Keep it as it is
             </button>
           </div>
-        </>
+        </fieldset>
       ) : (
         <button
           type="button"

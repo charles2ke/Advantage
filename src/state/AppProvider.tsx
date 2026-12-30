@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import { setFormatLocale } from '../domain/format'
 import { getMarket } from '../domain/markets'
 import { AccountContext, type AccountContextValue } from './AccountContext'
 import { AppContext } from './AppContext'
-import { appReducer } from './appReducer'
+import { appReducer, type AppAction } from './appReducer'
 import {
   clearEvidence,
   encryptAllEvidence,
@@ -14,6 +15,7 @@ import {
 } from './evidence'
 import { EvidenceContext, type EvidenceContextValue } from './EvidenceContext'
 import { ClaimDraftScopeProvider } from './ClaimDraftScopeProvider'
+import { LeaveGuardContext, type LeaveGuard } from './leaveGuard'
 import {
   browserStorage,
   emptyState,
@@ -98,14 +100,32 @@ export function AppProvider({
   // Encrypted saves run one after another so that an older one never lands last.
   const saving = useRef<Promise<void>>(Promise.resolve())
   const [saveFailed, setSaveFailed] = useState(false)
-
-  const isEvidenceKeyCurrent = useCallback((key: CryptoKey | null, expected: Account | null) => {
-    if (dataKey.current !== key) {
-      return false
+  const pendingGuard = useRef<LeaveGuard | null>(null)
+  const registerUpstreamGuard = useContext(LeaveGuardContext)
+  const registerPendingGuard = useCallback((guard: LeaveGuard) => {
+    pendingGuard.current = guard
+    const unregister = registerUpstreamGuard(guard)
+    return () => {
+      if (pendingGuard.current === guard) pendingGuard.current = null
+      unregister()
     }
-    const stored = loadAccount(browserStorage())
-    return expected ? !!key && sameAccount(stored, expected) : !stored
+  }, [registerUpstreamGuard])
+  const requireNoPendingFiles = useCallback(() => {
+    if (pendingGuard.current?.()) {
+      throw new VaultError('Photos or documents are still being saved or need attention. Return to Claims to retry or discard them before locking or changing your account.')
+    }
   }, [])
+
+  const isEvidenceKeyCurrent = useCallback(
+    (key: CryptoKey | null, expected: Account | null, generation: number) => {
+      if (lifecycle.current !== generation || dataKey.current !== key) {
+        return false
+      }
+      const stored = loadAccount(browserStorage())
+      return expected ? !!key && sameAccount(stored, expected) : !stored
+    },
+    [],
+  )
 
   const enqueueSave = useCallback((next: AppState, key: CryptoKey): Promise<boolean> => {
     const result = saving.current.then(async () => {
@@ -218,6 +238,7 @@ export function AppProvider({
   }, [enqueueSave, status])
 
   const lock = useCallback(async () => {
+    requireNoPendingFiles()
     const key = dataKey.current
     if (!key) return false
     await saving.current
@@ -230,12 +251,13 @@ export function AppProvider({
         return false
       }
       if (current === stateRef.current) {
-        discardAndLock()
+        requireNoPendingFiles()
+        flushSync(discardAndLock)
         return true
       }
     }
     return false
-  }, [discardAndLock, enqueueSave])
+  }, [discardAndLock, enqueueSave, requireNoPendingFiles])
 
   useEffect(() => {
     async function handleStorage(event: StorageEvent) {
@@ -309,7 +331,9 @@ export function AppProvider({
       setUnlocked(true)
       // Finishes the job if encrypting the files was interrupted when the account was created.
       if (isEvidenceSupported()) {
-        encryptAllEvidence(key, () => isEvidenceKeyCurrent(key, expected)).catch(() => undefined)
+        encryptAllEvidence(key, () => isEvidenceKeyCurrent(key, expected, generation)).catch(
+          () => undefined,
+        )
       }
     },
     [isEvidenceKeyCurrent, replaceState],
@@ -335,6 +359,7 @@ export function AppProvider({
       status,
       account,
       async createAccount(name, password) {
+        requireNoPendingFiles()
         const storage = browserStorage()
         if (!storage) {
           throw new VaultError('Browser storage is switched off, so the account cannot be kept.')
@@ -368,6 +393,7 @@ export function AppProvider({
           )
         }
         checkRecovery()
+        requireNoPendingFiles()
         try {
           storage.setItem(VAULT_KEY, sealed)
           storage.setItem(ACCOUNT_KEY, JSON.stringify(created.account))
@@ -381,6 +407,7 @@ export function AppProvider({
         dataKey.current = created.dataKey
         stateFromStorage.current = current
         lifecycle.current += 1
+        const generation = lifecycle.current
         accountRef.current = created.account
         setAccount(created.account)
         setUnlocked(true)
@@ -390,7 +417,7 @@ export function AppProvider({
           return true
         }
         return encryptAllEvidence(created.dataKey, () =>
-          isEvidenceKeyCurrent(created.dataKey, created.account),
+          isEvidenceKeyCurrent(created.dataKey, created.account, generation),
         ).then(
           () => true,
           () => false,
@@ -444,6 +471,7 @@ export function AppProvider({
         }))
       },
       async changePassword(current, next) {
+        requireNoPendingFiles()
         const key = dataKey.current
         if (!account || !key) {
           throw new VaultError('Unlock the account before changing its password.')
@@ -452,6 +480,7 @@ export function AppProvider({
           return false
         }
         const { password } = await changeAccountPassword(account, key, next)
+        requireNoPendingFiles()
         updateAccount(key, account, (stored) => ({ ...stored, password }))
         return true
       },
@@ -502,7 +531,10 @@ export function AppProvider({
         setNewRecoveryKey(null)
       },
       lock,
-      discardAndLock,
+      discardAndLock() {
+        requireNoPendingFiles()
+        flushSync(discardAndLock)
+      },
       deleteAccount() {
         lifecycle.current += 1
         accountRef.current = null
@@ -525,25 +557,46 @@ export function AppProvider({
       lock,
       newRecoveryKey,
       replaceState,
+      requireNoPendingFiles,
       status,
       unlockWith,
       updateAccount,
     ],
   )
 
+  const dispatchAndWait = useCallback(
+    async (action: AppAction) => {
+      if (appReducer(stateRef.current, action) === stateRef.current) {
+        throw new Error('This change could not be applied. Refresh your records and try again.')
+      }
+      dispatch(action)
+    },
+    [dispatch],
+  )
+
   const value = useMemo(
-    () => ({ state, dispatch, saveFailed, replaceAndSave }),
-    [replaceAndSave, saveFailed, state],
+    () => ({
+      state,
+      dispatch,
+      dispatchAndWait,
+      refreshError: null,
+      retryRefresh: async () => true,
+      saveFailed,
+      replaceAndSave,
+    }),
+    [dispatch, dispatchAndWait, replaceAndSave, saveFailed, state],
   )
 
   const evidenceValue = useMemo<EvidenceContextValue>(
     () => ({
-      save: (_claimId, { id }, file) =>
-        id
-          ? saveEvidence(id, file, dataKey.current, () =>
-              isEvidenceKeyCurrent(dataKey.current, accountRef.current),
-            )
-          : Promise.reject(new Error('This file has no identifier.')),
+      save: (_claimId, { id }, file) => {
+        const key = dataKey.current
+        const expected = accountRef.current
+        const generation = lifecycle.current
+        return id
+          ? saveEvidence(id, file, key, () => isEvidenceKeyCurrent(key, expected, generation))
+          : Promise.reject(new Error('This file has no identifier.'))
+      },
       read: async (_claimId, { id, type }) =>
         id && isEvidenceSupported() ? readEvidence(id, type, dataKey.current) : null,
       keepOnly: async (ids) => {
@@ -562,15 +615,17 @@ export function AppProvider({
     <AccountContext.Provider value={accountValue}>
       <AppContext.Provider value={value}>
         <EvidenceContext.Provider value={evidenceValue}>
-          <ClaimDraftScopeProvider
-            scope={
-              account
-                ? `local:${status}:${account.createdAt}:${account.password.salt}`
-                : 'local:open'
-            }
-          >
-            {children}
-          </ClaimDraftScopeProvider>
+          <LeaveGuardContext.Provider value={registerPendingGuard}>
+            <ClaimDraftScopeProvider
+              scope={
+                account
+                  ? `local:${status}:${account.createdAt}:${account.password.salt}`
+                  : 'local:open'
+              }
+            >
+              {children}
+            </ClaimDraftScopeProvider>
+          </LeaveGuardContext.Provider>
         </EvidenceContext.Provider>
       </AppContext.Provider>
     </AccountContext.Provider>

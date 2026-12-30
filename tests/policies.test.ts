@@ -10,7 +10,9 @@ import {
   issuePolicy,
   policyNumber,
   policyStatusOn,
+  previewRenewal,
   rateRenewal,
+  renewalPreviewsMatch,
   renewPolicy,
 } from '../src/domain/policies'
 import { createQuote } from '../src/domain/rating'
@@ -132,6 +134,68 @@ describe('rateRenewal', () => {
     expect(
       rateRenewal(legacy, { on, settings: { ...defaultSettings, taxRate: 0.2 }, existingPolicies: 0 }),
     ).toBe(legacy.premium)
+  })
+
+  it('matches agreed renewal terms independent of object property order and ignores preview time', () => {
+    const preview = previewRenewal(policy, { on, settings: defaultSettings, existingPolicies: 0 })
+    const reordered = {
+      ...preview,
+      previewedAt: '2026-12-20T12:01:00.000Z',
+      premium: Object.fromEntries(
+        Object.entries(preview.premium).reverse(),
+      ) as typeof preview.premium,
+      terms: {
+        ...preview.terms,
+        holder: Object.fromEntries(
+          Object.entries(preview.terms.holder).reverse(),
+        ) as typeof preview.terms.holder,
+        riskAnswers: Object.fromEntries(
+          Object.entries(preview.terms.riskAnswers).reverse(),
+        ),
+      },
+    }
+
+    expect(renewalPreviewsMatch(preview, reordered)).toBe(true)
+    expect(
+      renewalPreviewsMatch(preview, {
+        ...reordered,
+        premium: { ...reordered.premium, monthly: reordered.premium.monthly + 1 },
+      }),
+    ).toBe(false)
+    expect(
+      renewalPreviewsMatch(preview, {
+        ...reordered,
+        terms: { ...reordered.terms, sumInsured: reordered.terms.sumInsured + 1 },
+      }),
+    ).toBe(false)
+    expect(
+      renewalPreviewsMatch(preview, {
+        ...reordered,
+        paymentFrequency: 'monthly',
+      }),
+    ).toBe(false)
+  })
+
+  it('allows execution-time renewal later on the same lapsed day, but not a changed date', () => {
+    const lapsedPolicy = issuePolicy(quote, { id: 'lapsed', sequence: 2, startDate: now })
+    const preview = previewRenewal(lapsedPolicy, {
+      on: new Date('2027-03-02T09:30:00.000Z'),
+      settings: defaultSettings,
+      existingPolicies: 0,
+    })
+    const later = previewRenewal(lapsedPolicy, {
+      on: new Date('2027-03-02T09:31:00.000Z'),
+      settings: defaultSettings,
+      existingPolicies: 0,
+    })
+    const nextDay = previewRenewal(lapsedPolicy, {
+      on: new Date('2027-03-03T09:30:00.000Z'),
+      settings: defaultSettings,
+      existingPolicies: 0,
+    })
+
+    expect(renewalPreviewsMatch(preview, later)).toBe(true)
+    expect(renewalPreviewsMatch(preview, nextDay)).toBe(false)
   })
 })
 

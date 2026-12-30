@@ -10,6 +10,7 @@ import {
   fetchState,
   loadSession,
   previewPolicyAdjustment,
+  previewPolicyCancellation,
   register,
   RemoteError,
   requestForAction,
@@ -161,7 +162,13 @@ describe('connection to an API server', () => {
     const others = await fetchState(ben)
     expect([others.quotes, others.policies, others.claims]).toEqual([[], [], []])
 
-    await send(ana, { type: 'policy/cancelled', policyId: 'p1', now })
+    const cancellation = await previewPolicyCancellation(ana, state.policies[0].policyNumber)
+    await send(ana, {
+      type: 'policy/cancelled',
+      policyId: 'p1',
+      now,
+      agreedBalance: cancellation.balance,
+    })
     expect((await fetchState(ana)).policies[0].status).toBe('cancelled')
   })
 

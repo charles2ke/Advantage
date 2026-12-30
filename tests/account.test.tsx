@@ -1,10 +1,15 @@
+import 'fake-indexeddb/auto'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../src/App'
 import type { QuoteInput } from '../src/domain/types'
+import { useAccount } from '../src/state/AccountContext'
 import { appReducer } from '../src/state/appReducer'
 import { AppProvider } from '../src/state/AppProvider'
+import { useEvidence } from '../src/state/EvidenceContext'
+import { usePendingEvidence } from '../src/state/pendingEvidence'
+import { clearEvidence, readEvidence } from '../src/state/evidence'
 import { emptyState, saveState, STORAGE_KEY, UNREADABLE_STORAGE_KEY } from '../src/state/storage'
 import { ACCOUNT_KEY, VAULT_KEY } from '../src/state/vault'
 
@@ -88,6 +93,40 @@ function renderApp() {
   )
 }
 
+function EvidenceRaceControls({
+  file,
+  onCreated,
+  onSave,
+}: {
+  file: Blob
+  onCreated: () => void
+  onSave: (save: Promise<void>) => void
+}) {
+  const { createAccount, deleteAccount } = useAccount()
+  const evidence = useEvidence()
+  return (
+    <>
+      <button onClick={() => void createAccount('Sam Okafor', PASSWORD).then(onCreated)}>
+        Create test account
+      </button>
+      <button
+        onClick={() =>
+          onSave(
+            evidence.save(
+              'claim',
+              { id: 'stale-evidence', name: 'photo.jpg', type: 'image/jpeg', size: 5 },
+              file,
+            ),
+          )
+        }
+      >
+        Save evidence
+      </button>
+      <button onClick={deleteAccount}>Delete test account</button>
+    </>
+  )
+}
+
 async function createAccount(user: ReturnType<typeof userEvent.setup>) {
   window.location.hash = '/account'
   renderApp()
@@ -102,6 +141,151 @@ async function createAccount(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe('Account and encryption', () => {
+  it('keeps unsaved claim files and blocks locking until they are explicitly handled', async () => {
+    const user = userEvent.setup()
+    let reject!: (error: Error) => void
+    const claim = new Promise<void>((_resolve, fail) => { reject = fail })
+    function PendingClaim() {
+      const { save } = usePendingEvidence()
+      return (
+        <button type="button" onClick={() => {
+          const file = new File(['receipt'], 'receipt.txt', { type: 'text/plain' })
+          save('claim-1', [{
+            attachment: { id: 'file-1', name: file.name, size: file.size, type: file.type },
+            file,
+          }], claim)
+        }}>Start pending claim</button>
+      )
+    }
+
+    window.location.hash = '/account'
+    render(<AppProvider><App /><PendingClaim /></AppProvider>)
+    await user.clear(screen.getByLabelText('Your name'))
+    await user.type(screen.getByLabelText('Your name'), 'Sam Okafor')
+    await user.type(screen.getByLabelText('Password'), PASSWORD)
+    await user.type(screen.getByLabelText('Confirm password'), PASSWORD)
+    await user.click(screen.getByRole('button', { name: 'Create account and encrypt my data' }))
+    await screen.findByRole('button', { name: 'Lock now' })
+    await user.click(screen.getByRole('button', { name: 'Start pending claim' }))
+    await user.click(screen.getByRole('button', { name: 'Lock now' }))
+    expect(await screen.findByText(/still being saved or need attention/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Discard unsaved changes and lock' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Lock now' })).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Current password'), PASSWORD)
+    await user.type(screen.getByLabelText('New password'), 'a different password')
+    await user.type(screen.getByLabelText('Confirm new password'), 'a different password')
+    await user.click(screen.getByRole('button', { name: 'Change password' }))
+    expect(await screen.findAllByText(/still being saved or need attention/i)).toHaveLength(2)
+    expect(screen.queryByText(/Password changed/)).not.toBeInTheDocument()
+
+    await act(async () => reject(new Error('Claim rejected')))
+    await user.click(screen.getByRole('link', { name: 'Claims' }))
+    expect(await screen.findByText(/claim could not be confirmed/i)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Discard unsaved files' }))
+    await user.click(screen.getByRole('link', { name: 'Account' }))
+    await user.click(screen.getByRole('button', { name: 'Lock now' }))
+    await screen.findByRole('heading', { name: 'Unlock your data' })
+  })
+
+  it('does not create an account while local claim files need attention', async () => {
+    const user = userEvent.setup()
+    function PendingClaim() {
+      const { save } = usePendingEvidence()
+      return (
+        <button type="button" onClick={() => {
+          const file = new File(['receipt'], 'receipt.txt', { type: 'text/plain' })
+          save('claim-1', [{
+            attachment: { id: 'file-1', name: file.name, size: file.size, type: file.type },
+            file,
+          }], Promise.reject(new Error('Claim rejected')))
+        }}>Start pending claim</button>
+      )
+    }
+
+    window.location.hash = '/account'
+    render(<AppProvider><App /><PendingClaim /></AppProvider>)
+    await user.click(screen.getByRole('button', { name: 'Start pending claim' }))
+    await user.clear(screen.getByLabelText('Your name'))
+    await user.type(screen.getByLabelText('Your name'), 'Sam Okafor')
+    await user.type(screen.getByLabelText('Password'), PASSWORD)
+    await user.type(screen.getByLabelText('Confirm password'), PASSWORD)
+    await user.click(screen.getByRole('button', { name: 'Create account and encrypt my data' }))
+    expect(await screen.findByText(/still being saved or need attention/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Lock now' })).toBeNull()
+
+    await user.click(screen.getByRole('link', { name: 'Claims' }))
+    expect(await screen.findByText(/claim could not be confirmed/i)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Discard unsaved files' }))
+    await user.click(screen.getByRole('link', { name: 'Account' }))
+    await user.clear(screen.getByLabelText('Your name'))
+    await user.type(screen.getByLabelText('Your name'), 'Sam Okafor')
+    await user.type(screen.getByLabelText('Password'), PASSWORD)
+    await user.type(screen.getByLabelText('Confirm password'), PASSWORD)
+    await user.click(screen.getByRole('button', { name: 'Create account and encrypt my data' }))
+    await screen.findByRole('button', { name: 'Lock now' })
+  })
+
+  it.each([
+    ['an encrypted save after its account was deleted', 'encrypted'],
+    ['a keyless save after account creation', 'created'],
+    ['a keyless save after account creation and deletion', 'aba'],
+  ] as const)('rejects %s', async (_description, scenario) => {
+    let started!: () => void
+    let release!: () => void
+    const began = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const file = new Blob(['photo'])
+    const readFile = file.arrayBuffer.bind(file)
+    Object.defineProperty(file, 'arrayBuffer', {
+      value: () =>
+        new Promise<ArrayBuffer>((resolve) => {
+          started()
+          release = () => {
+            void readFile().then(resolve)
+          }
+        }),
+    })
+    let markCreated!: () => void
+    const created = new Promise<void>((resolve) => {
+      markCreated = resolve
+    })
+    let pendingSave!: Promise<void>
+    const user = userEvent.setup()
+    render(
+      <AppProvider>
+        <EvidenceRaceControls
+          file={file}
+          onCreated={markCreated}
+          onSave={(save) => (pendingSave = save)}
+        />
+      </AppProvider>,
+    )
+
+    try {
+      if (scenario === 'encrypted') {
+        await user.click(screen.getByRole('button', { name: 'Create test account' }))
+        await created
+      }
+      await user.click(screen.getByRole('button', { name: 'Save evidence' }))
+      await began
+      if (scenario !== 'encrypted') {
+        await user.click(screen.getByRole('button', { name: 'Create test account' }))
+        await created
+      }
+      if (scenario !== 'created') {
+        await user.click(screen.getByRole('button', { name: 'Delete test account' }))
+        expect(localStorage.getItem(ACCOUNT_KEY)).toBeNull()
+      }
+      release()
+      await expect(pendingSave).rejects.toThrow('account changed')
+      expect(await readEvidence('stale-evidence', '', null)).toBeNull()
+    } finally {
+      release?.()
+      await clearEvidence()
+    }
+  })
+
   it('does not create an account while unreadable recovery data exists', async () => {
     localStorage.setItem(UNREADABLE_STORAGE_KEY, '{"private":')
     const user = userEvent.setup()

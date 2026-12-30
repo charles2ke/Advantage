@@ -7,7 +7,14 @@ import {
   type ClaimInput,
 } from '../domain/claims'
 import { isPaymentMethod, payInstalment } from '../domain/payments'
-import { cancelPolicy, countPoliciesInForce, isRenewable, issuePolicy, renewPolicy } from '../domain/policies'
+import {
+  cancelPolicy,
+  countPoliciesInForce,
+  isRenewable,
+  issuePolicy,
+  renewPolicy,
+  type RenewalPreview,
+} from '../domain/policies'
 import { createQuote, quoteStatus } from '../domain/rating'
 import { defaultSettings, type PlatformSettings } from '../domain/settings'
 import type {
@@ -31,8 +38,14 @@ export type AppAction =
       paymentMethod?: PaymentMethod
     }
   | { type: 'quote/discarded'; quoteId: string }
-  | { type: 'policy/cancelled'; policyId: string; now: string }
-  | { type: 'policy/renewed'; policyId: string; now: string }
+  | { type: 'policy/cancelled'; policyId: string; now: string; agreedBalance?: number }
+  | {
+      type: 'policy/renewed'
+      policyId: string
+      now: string
+      /** Complete agreed preview, including monthly loading, payment frequency, dates and terms. */
+      agreedPremium?: RenewalPreview
+    }
   | {
       type: 'policy/adjusted'
       id: string
@@ -125,7 +138,11 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       if (!policy || policy.status === 'cancelled') {
         return state
       }
-      return replacePolicy(state, policy, cancelPolicy(policy, new Date(action.now), state.claims))
+      return replacePolicy(
+        state,
+        policy,
+        cancelPolicy(policy, new Date(action.now), state.claims, action.agreedBalance),
+      )
     }
     case 'policy/renewed': {
       const policy = state.policies.find((candidate) => candidate.id === action.policyId)

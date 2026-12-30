@@ -1,4 +1,5 @@
 import type { PolicyAdjustment } from '../src/domain/adjustments'
+import type { RenewalPreview } from '../src/domain/policies'
 import { findProduct } from '../src/domain/catalog'
 import type { ClaimInput } from '../src/domain/claims'
 import { MAX_CLAIM_ATTACHMENTS } from '../src/domain/claims'
@@ -381,6 +382,195 @@ export function parseInstalmentId(body: unknown): Parsed<string> {
   const errors: string[] = []
   const id = text(isRecord(body) ? body.instalmentId : undefined, 'The instalmentId', errors)
   return result(id, errors)
+}
+
+/** Reads the price the customer agreed to in a cancellation or renewal preview. */
+export function parseAgreedBalance(body: unknown): Parsed<number> {
+  const errors: string[] = []
+  if (!isRecord(body)) {
+    return { ok: false, errors: ['Send the agreed price as a JSON object.'] }
+  }
+  if (!hasOnlyKeys(body, ['agreedBalance'])) {
+    errors.push('The cancellation agreement contains an unknown field.')
+  }
+  const value = number(body.agreedBalance, 'The agreed balance', errors)
+  return result(value, errors)
+}
+
+/** Reads the complete renewal preview the customer confirmed. */
+export function parseAgreedRenewal(body: unknown): Parsed<RenewalPreview> {
+  if (!isRecord(body) || !isRecord(body.agreedPremium)) {
+    return {
+      ok: false,
+      errors: ['Send the agreed renewal preview as a JSON object.'],
+    }
+  }
+  const agreement = body.agreedPremium
+  const errors: string[] = []
+  if (
+    !hasOnlyKeys(agreement, [
+      'premium',
+      'previewedAt',
+      'lapsed',
+      'startDate',
+      'endDate',
+      'paymentFrequency',
+      'terms',
+    ])
+  ) {
+    errors.push('The agreed renewal preview contains an unknown field.')
+  }
+  if (!hasOnlyKeys(body, ['agreedPremium'])) {
+    errors.push('The renewal agreement contains an unknown field.')
+  }
+  const premiumFields = [
+    'base',
+    'riskAdjustment',
+    'coverageAdditions',
+    'excessAdjustment',
+    'loyaltyDiscount',
+    'netPremium',
+    'tax',
+    'total',
+    'monthly',
+  ] as const
+  const rawPremium = isRecord(agreement.premium) ? agreement.premium : {}
+  if (
+    Object.keys(rawPremium).length === 0 ||
+    !hasOnlyKeys(rawPremium, premiumFields) ||
+    premiumFields.some(
+      (field) => {
+        const value = rawPremium[field]
+        return typeof value !== 'number' || !Number.isFinite(value)
+      },
+    )
+  ) {
+    errors.push('The agreed premium breakdown is not valid.')
+  }
+  const premium = Object.fromEntries(
+    premiumFields.map((field) => [
+      field,
+      number(rawPremium[field], `The ${field}`, errors),
+    ]),
+  )
+
+  const previewedAt = text(agreement.previewedAt, 'The preview time', errors)
+  const startDate = text(agreement.startDate, 'The renewal start date', errors)
+  const endDate = text(agreement.endDate, 'The renewal end date', errors)
+  if (
+    !isIsoTimestamp(previewedAt) ||
+    !isIsoTimestamp(startDate) ||
+    !isIsoTimestamp(endDate)
+  ) {
+    errors.push('The agreed renewal dates are not valid.')
+  }
+  const paymentFrequency = agreement.paymentFrequency
+  if (paymentFrequency !== 'annual' && paymentFrequency !== 'monthly') {
+    errors.push('The agreed payment frequency is not valid.')
+  }
+  if (typeof agreement.lapsed !== 'boolean') {
+    errors.push('The agreed lapsed status must be true or false.')
+  }
+
+  const rawTerms = isRecord(agreement.terms) ? agreement.terms : {}
+  const termKeys = [
+    'productId',
+    'holder',
+    'sumInsured',
+    'excess',
+    'coverageIds',
+    'riskAnswers',
+    ...(rawTerms.additionalPeople === undefined ? [] : ['additionalPeople']),
+  ]
+  if (
+    !isRecord(agreement.terms) ||
+    !hasOnlyKeys(agreement.terms, termKeys) ||
+    typeof rawTerms.productId !== 'string' ||
+    !findProduct(rawTerms.productId)
+  ) {
+    errors.push('The agreed policy terms are not valid.')
+  }
+
+  const rawHolder = isRecord(rawTerms.holder) ? rawTerms.holder : {}
+  const holderKeys = ['fullName', 'email', 'dateOfBirth', 'postcode']
+  if (
+    !isRecord(rawTerms.holder) ||
+    !hasOnlyKeys(rawTerms.holder, holderKeys) ||
+    holderKeys.some((key) => typeof rawHolder[key] !== 'string') ||
+    !isDate(String(rawHolder.dateOfBirth ?? ''))
+  ) {
+    errors.push('The agreed policyholder details are not valid.')
+  }
+  const holder = {
+    fullName: text(rawHolder.fullName, 'The policyholder name', errors),
+    email: text(rawHolder.email, 'The policyholder email', errors),
+    dateOfBirth: text(rawHolder.dateOfBirth, 'The policyholder date of birth', errors),
+    postcode: text(rawHolder.postcode, 'The policyholder postcode', errors, 16),
+  }
+  const sumInsured = number(rawTerms.sumInsured, 'The agreed sum insured', errors)
+  const excess = number(rawTerms.excess, 'The agreed excess', errors)
+  const coverageIds = isStringList(rawTerms.coverageIds)
+    ? rawTerms.coverageIds
+    : (errors.push('The agreed optional cover must be a list.'), [])
+  const rawAnswers = isRecord(rawTerms.riskAnswers) ? rawTerms.riskAnswers : {}
+  if (
+    !isRecord(rawTerms.riskAnswers) ||
+    Object.keys(rawAnswers).length > MAX_LIST ||
+    Object.values(rawAnswers).some((answer) => typeof answer !== 'string')
+  ) {
+    errors.push('The agreed risk answers are not valid.')
+  }
+  const riskAnswers = Object.fromEntries(
+    Object.entries(rawAnswers).map(([key, answer]) => [
+      key,
+      text(answer, 'Each agreed risk answer', errors),
+    ]),
+  )
+  const additionalPeople =
+    rawTerms.additionalPeople === undefined
+      ? undefined
+      : people(rawTerms.additionalPeople, errors)
+  if (
+    Array.isArray(rawTerms.additionalPeople) &&
+    rawTerms.additionalPeople.some(
+      (person) =>
+        !isRecord(person) ||
+        !hasOnlyKeys(person, ['fullName', 'dateOfBirth']),
+    )
+  ) {
+    errors.push('The agreed additional people contain an unknown field.')
+  }
+
+  return result(
+    {
+      premium: premium as unknown as RenewalPreview['premium'],
+      previewedAt,
+      lapsed: agreement.lapsed as boolean,
+      startDate,
+      endDate,
+      paymentFrequency:
+        paymentFrequency === 'monthly' ? 'monthly' : 'annual',
+      terms: {
+        productId: (findProduct(String(rawTerms.productId))?.id ?? '') as RenewalPreview['terms']['productId'],
+        holder,
+        sumInsured,
+        excess,
+        coverageIds,
+        riskAnswers,
+        ...(additionalPeople === undefined ? {} : { additionalPeople }),
+      },
+    },
+    errors,
+  )
+}
+
+function hasOnlyKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
+  return Object.keys(value).every((key) => expected.includes(key))
+}
+
+function isIsoTimestamp(value: string): boolean {
+  const date = new Date(value)
+  return !Number.isNaN(date.getTime()) && date.toISOString() === value
 }
 
 /** Reads a mid-term change; the rules for each change are checked against the policy. */

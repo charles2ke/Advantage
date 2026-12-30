@@ -57,7 +57,7 @@ function isCurrent(navPath: string, segments: string[]): boolean {
 
 export function App() {
   const { path, segments, query } = useRoute()
-  const { state, saveFailed } = useApp()
+  const { state, saveFailed, refreshError, retryRefresh } = useApp()
   const { status } = useAccount()
   const { session, problem, dismissProblem } = useRemote()
   const { scope: claimScope } = useClaimDraft()
@@ -229,6 +229,19 @@ export function App() {
               Storage may be full or switched off, so they will be lost when this page is closed.{' '}
               <a href="#/admin">Download a backup</a> to keep a copy.
             </p>
+          </div>
+        )}
+        {refreshError && (
+          <div className="alert alert--error save-warning" role="alert">
+            <strong>Online records need to be refreshed.</strong>
+            <p>{refreshError}</p>
+            <button
+              type="button"
+              className="button button--secondary button--small"
+              onClick={() => void retryRefresh()}
+            >
+              Retry refresh
+            </button>
           </div>
         )}
         {problem && (

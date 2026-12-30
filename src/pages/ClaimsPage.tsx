@@ -28,7 +28,7 @@ import { createTextRecogniser } from '../integrations/ocr'
 import { navigate } from '../router'
 import { newId, useApp } from '../state/AppContext'
 import { useClaimDraft } from '../state/claimDraft'
-import { useEvidence } from '../state/EvidenceContext'
+import { usePendingEvidence } from '../state/pendingEvidence'
 import { useRemote } from '../state/RemoteContext'
 import { policyByNumber } from '../state/selectors'
 
@@ -56,11 +56,6 @@ interface AutofillResult {
   errors: string[]
 }
 
-interface PendingEvidence {
-  claimId: string
-  attachments: ClaimAttachment[]
-}
-
 function listOf(items: string[]): string {
   return items.length <= 1
     ? items.join('')
@@ -86,36 +81,49 @@ function coverHint(policy: Policy, claims: Claim[], incidentDate: string): strin
 }
 
 export function ClaimsPage() {
-  const { state, dispatch } = useApp()
-  const evidence = useEvidence()
+  const { state, dispatch, dispatchAndWait } = useApp()
+  const {
+    pending: pendingEvidence,
+    discarded: discardedEvidence,
+    acknowledged: acknowledgedClaims,
+    save: saveEvidence,
+    discard: discardEvidence,
+  } = usePendingEvidence()
   const { draft: startedDraft, setDraft } = useClaimDraft()
-  /** Active saves and failed saves still have their original files in memory. */
-  const [keeping, setKeeping] = useState(0)
-  const [pendingEvidence, setPendingEvidence] = useState<PendingEvidence[]>([])
-
-  useEffect(() => {
-    if (keeping === 0 && pendingEvidence.length === 0) {
-      return
-    }
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault()
-    window.addEventListener('beforeunload', warn)
-    return () => window.removeEventListener('beforeunload', warn)
-  }, [keeping, pendingEvidence.length])
+  const unconfirmed = pendingEvidence.find((item) => !item.acknowledged)
+  const retainedDraft = unconfirmed?.draft
   const claimablePolicies = state.policies.filter((policy) => policy.status !== 'cancelled')
 
   /** Answers already given to the assistant. */
   const [started] = useState(startedDraft)
   useEffect(() => () => setDraft(null), [setDraft])
-  const [policyNumber, setPolicyNumber] = useState(started?.policyNumber ?? '')
-  const [incidentDate, setIncidentDate] = useState(started?.incidentDate ?? '')
-  const [description, setDescription] = useState(started?.description ?? '')
-  const [amountClaimed, setAmountClaimed] = useState(started?.amountClaimed ?? '')
-  const [attachments, setAttachments] = useState<ClaimAttachment[]>([])
+  const [policyNumber, setPolicyNumber] = useState(retainedDraft?.policyNumber ?? started?.policyNumber ?? '')
+  const [incidentDate, setIncidentDate] = useState(retainedDraft?.incidentDate ?? started?.incidentDate ?? '')
+  const [description, setDescription] = useState(retainedDraft?.description ?? started?.description ?? '')
+  const [amountClaimed, setAmountClaimed] = useState(retainedDraft?.amountClaimed ?? started?.amountClaimed ?? '')
+  const [attachments, setAttachments] = useState<ClaimAttachment[]>(
+    () => unconfirmed?.files.map(({ attachment }) => attachment) ?? [],
+  )
   /** The chosen files by attachment id, kept in memory until the claim is submitted. */
-  const files = useRef(new Map<string, File>())
+  const files = useRef(new Map<string, File>(
+    unconfirmed?.files.flatMap(({ attachment, file }) =>
+      attachment.id && file ? [[attachment.id, file] as [string, File]] : [],
+    ),
+  ))
+  const restoredClaimId = useRef(unconfirmed?.claimId)
   const [reading, setReading] = useState<string[]>([])
   const [autofill, setAutofill] = useState<AutofillResult | null>(null)
   const [errors, setErrors] = useState<string[]>([])
+  useEffect(() => {
+    if (!restoredClaimId.current || !acknowledgedClaims.includes(restoredClaimId.current)) return
+    files.current.clear()
+    setIncidentDate('')
+    setDescription('')
+    setAmountClaimed('')
+    setAttachments([])
+    setAutofill(null)
+    restoredClaimId.current = undefined
+  }, [acknowledgedClaims])
   // Reading files is asynchronous, so the latest form values are kept here for when it finishes.
   const form = useRef({ policyNumber, incidentDate, description, amountClaimed })
   useEffect(() => {
@@ -123,7 +131,7 @@ export function ClaimsPage() {
   })
   /** Bumped whenever a pending read should no longer fill anything in. */
   const fileRead = useRef(0)
-  const [submittedClaimId, setSubmittedClaimId] = useState<string | null>(null)
+  const [submittedClaimId, setSubmittedClaimId] = useState<string | null>(unconfirmed?.claimId ?? null)
   const [filter, setFilter] = useState<ClaimFilter>('all')
   const selectedPolicy = claimablePolicies.find((policy) => policy.policyNumber === policyNumber)
   const visibleClaims = state.claims.filter((claim) => matchesClaimFilter(claim, filter))
@@ -226,27 +234,6 @@ export function ClaimsPage() {
     setAutofill(null)
   }
 
-  async function keepFiles(claimId: string, submitted: ClaimAttachment[]) {
-    const failed: ClaimAttachment[] = []
-    for (const attachment of submitted) {
-      const file = attachment.id ? files.current.get(attachment.id) : undefined
-      try {
-        if (!file) throw new Error('The file is gone.')
-        await evidence.save(claimId, attachment, file)
-      } catch {
-        failed.push(attachment)
-        continue
-      }
-      if (attachment.id) {
-        files.current.delete(attachment.id)
-      }
-    }
-    setPendingEvidence((current) => [
-      ...current.filter((pending) => pending.claimId !== claimId),
-      ...(failed.length > 0 ? [{ claimId, attachments: failed }] : []),
-    ])
-  }
-
   function submitClaim() {
     const input: ClaimInput = {
       policyNumber,
@@ -265,17 +252,25 @@ export function ClaimsPage() {
     }
     stopReading()
     const id = newId()
-    dispatch({ type: 'claim/created', id, input, now: now.toISOString() })
+    const claim = dispatchAndWait({ type: 'claim/created', id, input, now: now.toISOString() })
     setSubmittedClaimId(id)
-    if (attachments.length > 0) {
-      setKeeping((count) => count + 1)
-      void keepFiles(id, attachments).finally(() => setKeeping((count) => count - 1))
-    }
-    setIncidentDate('')
-    setDescription('')
-    setAmountClaimed('')
-    setAttachments([])
-    setAutofill(null)
+    saveEvidence(
+      id,
+      attachments.map((attachment) => ({
+        attachment,
+        file: attachment.id ? files.current.get(attachment.id) : undefined,
+      })),
+      claim,
+      { policyNumber, incidentDate, description, amountClaimed },
+    )
+    void claim.then(() => {
+      attachments.forEach(({ id }) => { if (id) files.current.delete(id) })
+      setIncidentDate('')
+      setDescription('')
+      setAmountClaimed('')
+      setAttachments([])
+      setAutofill(null)
+    }, () => undefined)
   }
 
   return (
@@ -289,6 +284,44 @@ export function ClaimsPage() {
 
       <section className="section">
         <h2>Make a claim</h2>
+        {pendingEvidence.filter((item) => !item.saving).map(({ claimId, files: failed, failure }) => (
+          <div className="alert alert--error" role="alert" key={claimId}>
+            {failure === 'claim' ? (
+              <>The claim could not be confirmed. Check your claims before submitting again, and keep your original files.</>
+            ) : (
+              <>
+                {listOf(failed.map(({ attachment }) => attachment.name))} could not be kept, so only{' '}
+                {failed.length === 1 ? 'its details are' : 'their details are'} on the claim. Hold on
+                to the original.
+                <button
+                  type="button"
+                  className="button button--secondary button--small"
+                  onClick={() => saveEvidence(claimId, failed)}
+                >
+                  Retry saving files
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className="button button--secondary button--small"
+              onClick={() => {
+                if (failure === 'claim' && unconfirmed?.claimId === claimId) {
+                  const discarded = new Set(failed.map(({ attachment }) => attachment))
+                  const ids = new Set(failed.flatMap(({ attachment }) => attachment.id ? [attachment.id] : []))
+                  ids.forEach((id) => files.current.delete(id))
+                  setAttachments((current) =>
+                    current.filter((attachment) => !discarded.has(attachment) && (!attachment.id || !ids.has(attachment.id))),
+                  )
+                  setAutofill(null)
+                }
+                discardEvidence(claimId)
+              }}
+            >
+              {failed.length ? 'Discard unsaved files' : 'Dismiss'}
+            </button>
+          </div>
+        ))}
         {claimablePolicies.length === 0 ? (
           <div className="card empty-state">
             <p>You need an active policy before you can make a claim.</p>
@@ -299,15 +332,28 @@ export function ClaimsPage() {
         ) : (
           <div className="card">
             <ErrorSummary title="We could not submit your claim" errors={errors} />
-            {submittedReference && keeping > 0 && (
+            {unconfirmed?.saving && (
               <div className="alert alert--info" role="status">
-                Saving the photos and documents of claim {submittedReference}. Keep this page open.
+                Submitting your claim. Keep this tab open.
               </div>
             )}
-            {submittedReference && keeping === 0 && (
+            {submittedReference &&
+              pendingEvidence.some((item) => item.claimId === submittedClaimId && item.saving && item.acknowledged) && (
+              <div className="alert alert--info" role="status">
+                Saving the photos and documents of claim {submittedReference}. Keep this tab open.
+              </div>
+            )}
+            {submittedReference &&
+              !pendingEvidence.some((item) => item.claimId === submittedClaimId) &&
+              !discardedEvidence.includes(submittedClaimId!) && (
               <div className="alert alert--success" role="status">
                 <strong>Claim {submittedReference} submitted.</strong>
                 <p>We will be in touch within one working day.</p>
+              </div>
+            )}
+            {submittedReference && submittedClaimId && discardedEvidence.includes(submittedClaimId) && (
+              <div className="alert alert--info" role="status">
+                The pending submission was dismissed. Check your claims and keep the original files.
               </div>
             )}
 
@@ -317,27 +363,7 @@ export function ClaimsPage() {
               </div>
             )}
 
-            {pendingEvidence.map(({ claimId, attachments: failed }) => (
-              <div className="alert alert--error" role="alert" key={claimId}>
-                {listOf(failed.map(({ name }) => name))} could not be kept, so only{' '}
-                {failed.length === 1 ? 'its details are' : 'their details are'} on the claim. Hold on
-                to the original.
-                <button
-                  type="button"
-                  className="button button--secondary button--small"
-                  disabled={keeping > 0}
-                  onClick={() => {
-                    setKeeping((count) => count + 1)
-                    void keepFiles(claimId, failed).finally(() =>
-                      setKeeping((count) => count - 1),
-                    )
-                  }}
-                >
-                  Retry saving files
-                </button>
-              </div>
-            ))}
-
+            <fieldset disabled={Boolean(unconfirmed)} style={{ border: 0, padding: 0, margin: 0 }}>
             <div className="field">
               <label htmlFor="claimFiles">Photos and documents (optional)</label>
               <input
@@ -465,6 +491,7 @@ export function ClaimsPage() {
                 Submit claim
               </button>
             </div>
+            </fieldset>
           </div>
         )}
       </section>

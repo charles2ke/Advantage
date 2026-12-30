@@ -1,8 +1,11 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ClaimsPage } from '../src/pages/ClaimsPage'
 import { AppProvider } from '../src/state/AppProvider'
+import { AppContext } from '../src/state/AppContext'
+import { EvidenceContext } from '../src/state/EvidenceContext'
+import { ClaimDraftScopeProvider } from '../src/state/ClaimDraftScopeProvider'
 import { appReducer } from '../src/state/appReducer'
 import { emptyState, saveState } from '../src/state/storage'
 import type { QuoteInput } from '../src/domain/types'
@@ -96,5 +99,60 @@ describe('ClaimsPage evidence handling', () => {
     expect(evidence.save).toHaveBeenCalledTimes(2)
     expect(evidence.save.mock.calls[1][1]).toBe(original)
     expect(within(screen.getByRole('status')).getByText(/Claim CLM-/)).toBeInTheDocument()
+  })
+
+  it('retains the claim and files after rejection, including across navigation', async () => {
+    const user = userEvent.setup()
+    const now = new Date().toISOString()
+    const state = [
+      { type: 'quote/created', id: 'quote-1', input, now } as const,
+      { type: 'quote/accepted', id: 'policy-1', quoteId: 'quote-1', now } as const,
+    ].reduce(appReducer, emptyState)
+    let reject!: (error: Error) => void
+    const claim = new Promise<void>((_resolve, fail) => { reject = fail })
+    const upload = vi.fn().mockResolvedValue(undefined)
+    const app = {
+      state,
+      dispatch: vi.fn(),
+      dispatchAndWait: vi.fn(() => claim),
+      refreshError: null,
+      retryRefresh: async () => true,
+      saveFailed: false,
+      replaceAndSave: async () => false,
+    }
+    const store = { save: upload, read: async () => null, keepOnly: async () => undefined }
+    const view = (show: boolean) => (
+      <AppContext.Provider value={app}>
+        <EvidenceContext.Provider value={store}>
+          <ClaimDraftScopeProvider scope="remote:customer">
+            {show ? <ClaimsPage /> : <p>Another page</p>}
+          </ClaimDraftScopeProvider>
+        </EvidenceContext.Provider>
+      </AppContext.Provider>
+    )
+    const rendered = render(view(true))
+    await user.upload(screen.getByLabelText(/photos and documents/i), new File(['receipt'], 'receipt.txt', { type: 'text/plain' }))
+    await submit(user)
+    rendered.rerender(view(false))
+    await act(async () => reject(new Error('Claim rejected')))
+    rendered.rerender(view(true))
+
+    expect(await screen.findByText(/claim could not be confirmed/i)).toBeInTheDocument()
+    expect(screen.getByLabelText('Policy')).toHaveValue('ADV-AUTO-000001')
+    expect(screen.getByLabelText('What happened?')).toHaveValue('The car was damaged in a collision on the road.')
+    expect(screen.getByLabelText('Amount claimed')).toHaveValue(1200)
+    expect(screen.getByText('receipt.txt')).toBeInTheDocument()
+    expect(upload).not.toHaveBeenCalled()
+    expect(screen.queryByText(/claim .* submitted/i)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Discard unsaved files' }))
+    expect(screen.getByRole('button', { name: 'Submit claim' })).toBeEnabled()
+    expect(screen.getByLabelText('What happened?')).toHaveValue('The car was damaged in a collision on the road.')
+    expect(screen.getByLabelText('Amount claimed')).toHaveValue(1200)
+    expect(screen.queryByText('receipt.txt')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Submit claim' }))
+    expect(app.dispatchAndWait).toHaveBeenLastCalledWith(
+      expect.objectContaining({ input: expect.objectContaining({ attachments: [] }) }),
+    )
+    expect(upload).not.toHaveBeenCalled()
   })
 })

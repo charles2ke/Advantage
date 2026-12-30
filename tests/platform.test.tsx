@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../src/App'
@@ -11,11 +11,14 @@ import { AppProvider } from '../src/state/AppProvider'
 import { AppContext } from '../src/state/AppContext'
 import { ClaimDraftScopeProvider } from '../src/state/ClaimDraftScopeProvider'
 import { EvidenceContext } from '../src/state/EvidenceContext'
+import { PendingEvidenceProvider } from '../src/state/PendingEvidenceProvider'
 import { emptyState, loadState, saveState } from '../src/state/storage'
 import { AdditionalPeopleFields } from '../src/components/AdditionalPeopleFields'
 import { getProduct } from '../src/domain/catalog'
 import { NotificationsPage } from '../src/pages/NotificationsPage'
 import { PolicySchedulePage } from '../src/pages/PolicySchedulePage'
+import { PaymentsPage } from '../src/pages/PaymentsPage'
+import { PolicyChangePage } from '../src/pages/PolicyChangePage'
 import { ProofPage } from '../src/pages/ProofPage'
 import { adjustPolicy } from '../src/domain/adjustments'
 import { defaultSettings } from '../src/domain/settings'
@@ -174,6 +177,58 @@ describe('periods of cover', () => {
     expect(future).toHaveTextContent('Until then, the current period above remains in force.')
   })
 
+  it('shows in-force terms and coverage gaps instead of early-renewal terms on the policy card', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-30T12:00:00Z'))
+      const actions: AppAction[] = [
+        quote('q1', '2026-01-01T12:00:00Z', {
+          productId: 'home',
+          sumInsured: 100_000,
+          coverageIds: [],
+          riskAnswers: { propertyType: 'terraced', security: 'locks', floodRisk: 'low' },
+        }),
+        {
+          type: 'quote/accepted',
+          id: 'p1',
+          quoteId: 'q1',
+          now: '2026-01-01T12:00:00Z',
+          frequency: 'annual',
+        },
+        { type: 'policy/renewed', policyId: 'p1', now: '2026-12-20T12:00:00Z' },
+      ]
+      const state = actions.reduce(appReducer, emptyState)
+      const policy = state.policies[0]
+      const nextState = {
+        ...state,
+        policies: [
+          {
+            ...policy,
+            sumInsured: 300_000,
+            coverageIds: ['accidental'],
+          },
+        ],
+      }
+      saveState(nextState, localStorage)
+      window.location.hash = '/policies'
+      render(
+        <AppProvider>
+          <App />
+        </AppProvider>,
+      )
+
+      const card = screen.getByText(policy.policyNumber).closest('article')!
+      fireEvent.click(within(card).getByRole('button', { name: 'View details' }))
+
+      expect(within(card).getByText('£100,000')).toBeInTheDocument()
+      expect(within(card).queryByText('£300,000')).not.toBeInTheDocument()
+      expect(within(card).getByText(/may be too little for a house/i)).toBeInTheDocument()
+      expect(within(card).getByText(/accidents at home are not covered/i)).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('still takes a claim for an incident before an early renewal', async () => {
     const user = userEvent.setup()
     open(
@@ -203,6 +258,9 @@ describe('periods of cover', () => {
       const value = {
         state: { ...state, policies: [changed] },
         dispatch: () => undefined,
+        dispatchAndWait: async () => undefined,
+        refreshError: null,
+        retryRefresh: async () => true,
         saveFailed: false,
         replaceAndSave: async () => false,
       }
@@ -228,7 +286,15 @@ describe('claim files', () => {
     window.location.hash = '/claims'
     const content = (scope: string) => (
       <AppContext.Provider
-        value={{ state, dispatch: () => undefined, saveFailed: false, replaceAndSave: async () => false }}
+        value={{
+          state,
+          dispatch: () => undefined,
+          dispatchAndWait: async () => undefined,
+          refreshError: null,
+          retryRefresh: async () => true,
+          saveFailed: false,
+          replaceAndSave: async () => false,
+        }}
       >
         <ClaimDraftScopeProvider scope={scope}>
           <App />
@@ -250,7 +316,9 @@ describe('claim files', () => {
     render(
       <AppProvider>
         <EvidenceContext.Provider value={{ save, read: async () => null, keepOnly: async () => {} }}>
-          <App />
+          <PendingEvidenceProvider scope="test:evidence">
+            <App />
+          </PendingEvidenceProvider>
         </EvidenceContext.Provider>
       </AppProvider>,
     )
@@ -264,7 +332,7 @@ describe('claim files', () => {
     )
     await user.click(screen.getByRole('button', { name: 'Submit claim' }))
 
-    expect(screen.getByText(/Saving the photos and documents of claim CLM-000001/)).toBeVisible()
+    expect(await screen.findByText(/Saving the photos and documents of claim CLM-000001/)).toBeVisible()
     expect(screen.queryByText(/CLM-000001 submitted/)).not.toBeInTheDocument()
     expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false)
 
@@ -300,7 +368,17 @@ describe('alerts', () => {
     const state = actions.reduce(appReducer, emptyState)
     const dispatch = vi.fn()
     render(
-      <AppContext.Provider value={{ state, dispatch, saveFailed: false, replaceAndSave: async () => false }}>
+      <AppContext.Provider
+        value={{
+          state,
+          dispatch,
+          dispatchAndWait: async () => undefined,
+          refreshError: null,
+          retryRefresh: async () => true,
+          saveFailed: false,
+          replaceAndSave: async () => false,
+        }}
+      >
         <NotificationsPage />
       </AppContext.Provider>,
     )
@@ -367,7 +445,15 @@ describe('proof of insurance', () => {
     vi.useFakeTimers()
     try {
       const state = buy('2026-01-01T12:00:00Z').reduce(appReducer, emptyState)
-      const value = { state, dispatch: () => undefined, saveFailed: false, replaceAndSave: async () => false }
+      const value = {
+        state,
+        dispatch: () => undefined,
+        dispatchAndWait: async () => undefined,
+        refreshError: null,
+        retryRefresh: async () => true,
+        saveFailed: false,
+        replaceAndSave: async () => false,
+      }
       const content = <AppContext.Provider value={value}><ProofPage policyNumber={number} /></AppContext.Provider>
       vi.setSystemTime(new Date('2026-01-01T11:59:59Z'))
       const page = render(content)
@@ -403,6 +489,34 @@ describe('assistant', () => {
     expect(loadState(localStorage).claims).toHaveLength(0)
     await user.click(screen.getByRole('button', { name: /submit claim/i }))
     expect(loadState(localStorage).claims).toHaveLength(1)
+  })
+
+  it('uses the claim draft from the clicked reply after two claim conversations', async () => {
+    const user = userEvent.setup()
+    open(buy(daysAgo(30)), '/assistant')
+    const say = async (text: string) => {
+      await user.type(screen.getByLabelText('Your message'), `${text}{Enter}`)
+    }
+
+    await user.click(screen.getByRole('button', { name: 'Make a claim' }))
+    await say('today')
+    await say('Hit from behind while waiting at the lights.')
+    await say('650')
+
+    await say('Make a claim')
+    await say('today')
+    await say('A stone cracked the windscreen while I was driving.')
+    await say('1200')
+
+    const replies = within(screen.getByRole('log')).getAllByRole('button')
+    expect(replies).toHaveLength(2)
+    await user.click(replies[0])
+
+    expect(screen.getByLabelText(/what happened/i)).toHaveValue(
+      'Hit from behind while waiting at the lights.',
+    )
+    expect(screen.getByLabelText(/amount claimed/i)).toHaveValue(650)
+    expect(loadState(localStorage).claims).toHaveLength(0)
   })
 })
 
@@ -452,5 +566,133 @@ describe('markets', () => {
     const { settings } = loadState(localStorage)
     expect(settings.market).toBe(other.value)
     expect(settings.taxLabel).not.toBe(emptyState.settings.taxLabel)
+  })
+})
+
+describe('acknowledged account mutations', () => {
+  it('keeps policy-change inputs and blocks duplicate confirmation when saving fails', async () => {
+    const user = userEvent.setup()
+    const state = buy(daysAgo(30)).reduce(appReducer, emptyState)
+    let rejectAcknowledgement!: (reason: Error) => void
+    const pending = new Promise<void>((_resolve, reject) => {
+      rejectAcknowledgement = reject
+    })
+    const dispatchAndWait = vi.fn(() => pending)
+
+    render(
+      <AppContext.Provider
+        value={{
+          state,
+          dispatch: () => undefined,
+          dispatchAndWait,
+          refreshError: null,
+          retryRefresh: async () => true,
+          saveFailed: false,
+          replaceAndSave: async () => false,
+        }}
+      >
+        <PolicyChangePage policyNumber={number} />
+      </AppContext.Provider>,
+    )
+
+    await user.click(screen.getByRole('button', { name: /Adjust how much/ }))
+    await user.clear(screen.getByLabelText('Vehicle value'))
+    await user.type(screen.getByLabelText('Vehicle value'), '30000')
+    await user.click(screen.getByRole('button', { name: 'See what this costs' }))
+    const confirm = screen.getByRole('button', { name: 'Confirm the change' })
+    await user.click(confirm)
+
+    await waitFor(() => expect(dispatchAndWait).toHaveBeenCalledOnce())
+    expect(confirm).toBeDisabled()
+    expect(screen.getByLabelText('Vehicle value')).toBeDisabled()
+    await user.click(confirm)
+    expect(dispatchAndWait).toHaveBeenCalledOnce()
+
+    rejectAcknowledgement(new Error('The server refused the change.'))
+    expect(await screen.findByText('The server refused the change.')).toBeInTheDocument()
+    expect(screen.getByLabelText('Vehicle value')).toHaveValue(30000)
+    expect(screen.getByLabelText('Vehicle value')).toBeEnabled()
+    expect(screen.queryByText('Your policy has been changed.')).not.toBeInTheDocument()
+  })
+
+  it('does not announce a payment until acknowledged and retains the due payment on failure', async () => {
+    const user = userEvent.setup()
+    const state = buy(daysAgo(45), 'monthly').reduce(appReducer, emptyState)
+    let rejectAcknowledgement!: (reason: Error) => void
+    const pending = new Promise<void>((_resolve, reject) => {
+      rejectAcknowledgement = reject
+    })
+    const dispatchAndWait = vi.fn(() => pending)
+
+    render(
+      <AppContext.Provider
+        value={{
+          state,
+          dispatch: () => undefined,
+          dispatchAndWait,
+          refreshError: null,
+          retryRefresh: async () => true,
+          saveFailed: false,
+          replaceAndSave: async () => false,
+        }}
+      >
+        <PaymentsPage />
+      </AppContext.Provider>,
+    )
+
+    const payButtons = screen.getAllByRole('button', { name: /^Pay £/ })
+    const pay = payButtons[0]
+    await user.click(pay)
+    await waitFor(() => expect(dispatchAndWait).toHaveBeenCalledOnce())
+    expect(pay).toBeDisabled()
+    await user.click(pay)
+    expect(dispatchAndWait).toHaveBeenCalledOnce()
+
+    rejectAcknowledgement(new Error('The payment was not accepted.'))
+    expect(await screen.findByText('The payment was not accepted.')).toBeInTheDocument()
+    expect(screen.queryByText(/Payment of .* recorded\./)).not.toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /^Pay £/ })).toHaveLength(payButtons.length)
+  })
+
+  it('retains a payment-method draft when its save is rejected', async () => {
+    const user = userEvent.setup()
+    const state = buy(daysAgo(1)).reduce(appReducer, emptyState)
+    let rejectAcknowledgement!: (reason: Error) => void
+    const pending = new Promise<void>((_resolve, reject) => {
+      rejectAcknowledgement = reject
+    })
+    const dispatchAndWait = vi.fn(() => pending)
+
+    render(
+      <AppContext.Provider
+        value={{
+          state,
+          dispatch: () => undefined,
+          dispatchAndWait,
+          refreshError: null,
+          retryRefresh: async () => true,
+          saveFailed: false,
+          replaceAndSave: async () => false,
+        }}
+      >
+        <PaymentsPage />
+      </AppContext.Provider>,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Add a payment method' }))
+    await user.selectOptions(screen.getByLabelText('Payment method'), 'card')
+    await user.type(screen.getByLabelText('Last four digits'), '4242')
+    const save = screen.getByRole('button', { name: 'Save payment method' })
+    await user.click(save)
+
+    await waitFor(() => expect(dispatchAndWait).toHaveBeenCalledOnce())
+    expect(save).toBeDisabled()
+    expect(screen.getByLabelText('Last four digits')).toBeDisabled()
+
+    rejectAcknowledgement(new Error('The payment method was not saved.'))
+    expect(await screen.findByText('The payment method was not saved.')).toBeInTheDocument()
+    expect(screen.getByLabelText('Last four digits')).toHaveValue('4242')
+    expect(screen.getByLabelText('Last four digits')).toBeEnabled()
+    expect(screen.queryByText('Payment method saved.')).not.toBeInTheDocument()
   })
 })

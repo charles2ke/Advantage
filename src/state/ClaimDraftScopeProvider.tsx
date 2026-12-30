@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import type { ClaimDraft } from '../domain/assistant'
 import { ClaimDraftContext } from './claimDraft'
+import { PendingEvidenceProvider } from './PendingEvidenceProvider'
 
 /** Keeps an assistant claim draft inside the mounted provider tree and account scope. */
 export function ClaimDraftScopeProvider({ scope, children }: { scope: string; children: ReactNode }) {
@@ -19,5 +20,9 @@ export function ClaimDraftScopeProvider({ scope, children }: { scope: string; ch
     [scope, scoped, setDraft],
   )
 
-  return <ClaimDraftContext.Provider value={value}>{children}</ClaimDraftContext.Provider>
+  return (
+    <ClaimDraftContext.Provider value={value}>
+      <PendingEvidenceProvider scope={scope}>{children}</PendingEvidenceProvider>
+    </ClaimDraftContext.Provider>
+  )
 }

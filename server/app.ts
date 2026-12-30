@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { previewAdjustment, validateAdjustment } from '../src/domain/adjustments'
 import {
+  claimsInPeriod,
   isClaimOpen,
   matchesClaimFilter,
   MAX_ATTACHMENT_BYTES,
@@ -10,17 +11,25 @@ import {
 } from '../src/domain/claims'
 import { notificationsOn, type Notification } from '../src/domain/notifications'
 import {
+  cancellationBalance,
   countPoliciesInForce,
   filterPolicies,
   isRenewable,
   policyStatusOn,
+  previewRenewal,
+  renewalPreviewsMatch,
   type PolicyFilterStatus,
 } from '../src/domain/policies'
+import { policyPeriods } from '../src/domain/periods'
 import { quoteStatus, ratePremium } from '../src/domain/rating'
 import { availableProducts } from '../src/domain/settings'
 import { appReducer, type AppAction } from '../src/state/appReducer'
 import { createBackup, readBackup } from '../src/state/backup'
-import { claimsForPolicy, policyByNumber, policyForQuote } from '../src/state/selectors'
+import {
+  claimsForPolicy,
+  policyByNumber,
+  policyForQuote,
+} from '../src/state/selectors'
 import type { AppState } from '../src/state/storage'
 import { memoryEvidenceStore, type EvidenceStore } from './evidence'
 import type { Mailer } from './mail'
@@ -28,6 +37,8 @@ import { checkPassword, hashPassword, wasteTime } from './passwords'
 import type { Book, Customer, ServerState, StateStore } from './store'
 import {
   parseAcceptance,
+  parseAgreedBalance,
+  parseAgreedRenewal,
   parseAdjustment,
   parseClaimAdvance,
   parseClaimInput,
@@ -715,13 +726,97 @@ export async function createApi(options: ApiOptions) {
     },
     {
       method: 'POST',
-      pattern: /^\/api\/policies\/([^/]+)\/cancel$/,
+      pattern: /^\/api\/policies\/([^/]+)\/cancel\/preview$/,
       handle: async ({ params, caller }) => {
+        const preview = await exclusive(async () => {
+          revalidateSession(caller)
+          const policy = findPolicy(caller, params[0])
+          if (policy.status === 'cancelled') {
+            throw new HttpError(409, ['This policy has already been cancelled.'])
+          }
+          const book = bookState(caller.customerId)
+          const on = now()
+          const balance = cancellationBalance(policy, on, book.claims)
+          const claimMade = policyPeriods(policy).some(
+            (period) =>
+              new Date(period.endDate) > on &&
+              claimsInPeriod(policy, period, book.claims).length > 0,
+          )
+          return {
+            balance,
+            refund: Math.max(0, -balance),
+            claimMade,
+            previewedAt: on.toISOString(),
+          }
+        })
+        return { status: 200, body: { preview } }
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/api\/policies\/([^/]+)\/renew\/preview$/,
+      handle: async ({ params, caller }) => {
+        const preview = await exclusive(async () => {
+          revalidateSession(caller)
+          const policy = findPolicy(caller, params[0])
+          const book = bookState(caller.customerId)
+          const on = now()
+          if (!isRenewable(policy, on)) {
+            throw new HttpError(409, [
+              'This policy cannot be renewed yet. Renewal opens 30 days before the cover ends.',
+            ])
+          }
+          return previewRenewal(policy, {
+            on,
+            settings: book.settings,
+            existingPolicies: countPoliciesInForce(book.policies, on, policy.id),
+          })
+        })
+        return { status: 200, body: { preview } }
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/api\/policies\/([^/]+)\/cancel$/,
+      handle: async ({ params, body, caller }) => {
         const { id } = findPolicy(caller, params[0])
-        const on = now()
-        const next = await dispatch(caller, { type: 'policy/cancelled', policyId: id, now: on.toISOString() }, () => [
-          'This policy has already been cancelled.',
-        ])
+        const parsed = parseAgreedBalance(await body())
+        if (!parsed.ok) {
+          unprocessable(parsed.errors)
+        }
+        const agreedBalance = parsed.value
+        let on = new Date(0)
+        const next = await dispatch(
+          caller,
+          (current) => {
+            on = now()
+            const policy = current.policies.find((candidate) => candidate.id === id)
+            if (!policy) {
+              throw new HttpError(404, ['There is no policy with this number.'])
+            }
+            if (policy.status === 'cancelled') {
+              return {
+                type: 'policy/cancelled',
+                policyId: id,
+                now: on.toISOString(),
+                agreedBalance,
+              }
+            }
+            const balance = cancellationBalance(policy, on, current.claims)
+            if (agreedBalance !== balance) {
+              throw new HttpError(422, [
+                'The agreed balance no longer matches the cancellation preview. Preview cancellation again.',
+              ])
+            }
+            return {
+              type: 'policy/cancelled',
+              policyId: id,
+              now: on.toISOString(),
+              agreedBalance,
+            }
+          },
+          () => ['This policy has already been cancelled.'],
+        )
         const policy = next.policies.find((candidate) => candidate.id === id)!
         return { status: 200, body: { policy: policyView(policy, on) } }
       },
@@ -729,12 +824,48 @@ export async function createApi(options: ApiOptions) {
     {
       method: 'POST',
       pattern: /^\/api\/policies\/([^/]+)\/renew$/,
-      handle: async ({ params, caller }) => {
+      handle: async ({ params, body, caller }) => {
         const { id } = findPolicy(caller, params[0])
-        const on = now()
-        const next = await dispatch(caller, { type: 'policy/renewed', policyId: id, now: on.toISOString() }, () => [
-          'This policy cannot be renewed yet. Renewal opens 30 days before the cover ends.',
-        ])
+        const parsed = parseAgreedRenewal(await body())
+        if (!parsed.ok) {
+          unprocessable(parsed.errors)
+        }
+        const agreedPremium = parsed.value
+        let on = new Date(0)
+        const next = await dispatch(
+          caller,
+          (current) => {
+            on = now()
+            const policy = current.policies.find((candidate) => candidate.id === id)
+            if (!policy || !isRenewable(policy, on)) {
+              return {
+                type: 'policy/renewed',
+                policyId: id,
+                now: on.toISOString(),
+                agreedPremium,
+              }
+            }
+            const preview = previewRenewal(policy, {
+              on,
+              settings: current.settings,
+              existingPolicies: countPoliciesInForce(current.policies, on, policy.id),
+            })
+            if (!renewalPreviewsMatch(agreedPremium, preview)) {
+              throw new HttpError(422, [
+                'The agreed renewal preview no longer matches the policy terms or premium. Preview renewal again.',
+              ])
+            }
+            return {
+              type: 'policy/renewed',
+              policyId: id,
+              now: on.toISOString(),
+              agreedPremium: preview,
+            }
+          },
+          () => [
+            'This policy cannot be renewed yet. Renewal opens 30 days before the cover ends.',
+          ],
+        )
         const policy = next.policies.find((candidate) => candidate.id === id)!
         return { status: 200, body: { policy: policyView(policy, on) } }
       },

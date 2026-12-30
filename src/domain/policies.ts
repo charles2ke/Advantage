@@ -133,6 +133,103 @@ export function rateRenewal(
   )
 }
 
+export interface RenewalPreview {
+  premium: PremiumBreakdown
+  previewedAt: string
+  lapsed: boolean
+  startDate: string
+  endDate: string
+  paymentFrequency: PaymentFrequency
+  terms: Pick<
+    Policy,
+    | 'productId'
+    | 'holder'
+    | 'sumInsured'
+    | 'excess'
+    | 'coverageIds'
+    | 'riskAnswers'
+    | 'additionalPeople'
+  >
+}
+
+/** The exact premium, dates and insured terms that a renewal confirmation agrees to. */
+export function previewRenewal(
+  policy: Policy,
+  options: { on: Date; settings: PlatformSettings; existingPolicies: number },
+): RenewalPreview {
+  const startDate = renewalStartDate(policy, options.on)
+  const endDate = addMonths(startDate, POLICY_TERM_MONTHS)
+  return {
+    premium: rateRenewal(policy, options),
+    previewedAt: options.on.toISOString(),
+    lapsed: new Date(policy.endDate).getTime() <= options.on.getTime(),
+    startDate: startDate.toISOString(),
+    endDate: endDate.toISOString(),
+    paymentFrequency: policy.billing?.frequency ?? 'annual',
+    terms: {
+      productId: policy.productId,
+      holder: { ...policy.holder },
+      sumInsured: policy.sumInsured,
+      excess: policy.excess,
+      coverageIds: [...policy.coverageIds],
+      riskAnswers: { ...policy.riskAnswers },
+      ...(policy.additionalPeople
+        ? { additionalPeople: policy.additionalPeople.map((person) => ({ ...person })) }
+        : {}),
+    },
+  }
+}
+
+/** Compares confirmed terms, treating lapsed start times as the displayed calendar day. */
+export function renewalPreviewsMatch(agreed: RenewalPreview, current: RenewalPreview): boolean {
+  const sameDates = agreed.lapsed
+    ? agreed.startDate.slice(0, 10) === current.startDate.slice(0, 10) &&
+      agreed.endDate.slice(0, 10) === current.endDate.slice(0, 10)
+    : agreed.startDate === current.startDate && agreed.endDate === current.endDate
+  return (
+    agreed.lapsed === current.lapsed &&
+    sameDates &&
+    agreed.paymentFrequency === current.paymentFrequency &&
+    sameJsonValue(agreed.premium, current.premium) &&
+    sameJsonValue(agreed.terms, current.terms)
+  )
+}
+
+function sameJsonValue(left: unknown, right: unknown): boolean {
+  if (left === right) {
+    return true
+  }
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return (
+      Array.isArray(left) &&
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((value, index) => sameJsonValue(value, right[index]))
+    )
+  }
+  if (
+    typeof left !== 'object' ||
+    left === null ||
+    typeof right !== 'object' ||
+    right === null
+  ) {
+    return false
+  }
+  const leftKeys = Object.keys(left).sort()
+  const rightKeys = Object.keys(right).sort()
+  return (
+    leftKeys.length === rightKeys.length &&
+    leftKeys.every(
+      (key, index) =>
+        key === rightKeys[index] &&
+        sameJsonValue(
+          (left as Record<string, unknown>)[key],
+          (right as Record<string, unknown>)[key],
+        ),
+    )
+  )
+}
+
 /** Starts the next period of cover, keeping the one before it so its claims can still be made. */
 export function renewPolicy(
   policy: Policy,
@@ -236,11 +333,16 @@ export function cancellationRefund(
   return Math.max(0, -cancellationBalance(policy, on, claims))
 }
 
-export function cancelPolicy(policy: Policy, on: Date = new Date(), claims: Claim[] = []): Policy {
+export function cancelPolicy(
+  policy: Policy,
+  on: Date = new Date(),
+  claims: Claim[] = [],
+  agreedBalance?: number,
+): Policy {
   if (policy.status === 'cancelled') {
     return policy
   }
-  const balance = cancellationBalance(policy, on, claims)
+  const balance = agreedBalance ?? cancellationBalance(policy, on, claims)
   const open = openPeriods(policy, on)
   const last = open[open.length - 1]
   const periods = policyPeriods(policy).map((period) =>

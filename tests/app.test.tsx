@@ -1,4 +1,5 @@
-import { act, render, screen, within } from '@testing-library/react'
+import 'fake-indexeddb/auto'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../src/App'
@@ -7,6 +8,7 @@ import type { Applicant, QuoteInput } from '../src/domain/types'
 import { appReducer, type AppAction } from '../src/state/appReducer'
 import { AppProvider } from '../src/state/AppProvider'
 import { EvidenceContext } from '../src/state/EvidenceContext'
+import { readEvidence } from '../src/state/evidence'
 import { createBackup } from '../src/state/backup'
 import {
   emptyState,
@@ -593,6 +595,10 @@ describe('Handling claims', () => {
     expect(card).toHaveTextContent(/Photos and documents/)
     expect(card).toHaveTextContent(/report\.txt/)
     expect(card).not.toHaveTextContent(/damage\.png/)
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY)!) as AppState
+    const attachment = saved.claims[0].attachments![0]
+    const kept = await readEvidence(attachment.id!, attachment.type, null)
+    expect(await kept?.text()).toContain('Policy number: ADV-AUTO-000001')
   })
 
   it('refuses a file that is too large to attach', async () => {
@@ -732,9 +738,14 @@ describe('Keeping data safe', () => {
       originalSetItem.call(this, key, value)
     })
     async function cancelPolicy(index: number) {
-      await user.click(screen.getAllByRole('button', { name: 'Cancel policy' })[index])
-      const confirm = screen.getByRole('group', { name: /confirm cancellation/i })
-      await user.click(within(confirm).getByRole('button', { name: /yes, cancel/i }))
+      const cancel = screen.getAllByRole('button', { name: 'Cancel policy' })[index]
+      const card = cancel.closest('article')!
+      await user.click(cancel)
+      const confirm = within(card).getByRole('group', { name: /confirm cancellation/i })
+      const submit = within(confirm).getByRole('button', { name: /yes, cancel/i })
+      await waitFor(() => expect(submit).toBeEnabled())
+      await user.click(submit)
+      expect(await within(card).findByRole('status')).toHaveTextContent(/policy cancelled/i)
     }
 
     try {
@@ -743,7 +754,8 @@ describe('Keeping data safe', () => {
 
       await cancelPolicy(0)
 
-      const warning = screen.getByText(/your latest changes could not be saved/i).closest('[role="alert"]')
+      const warning = (await screen.findByText(/your latest changes could not be saved/i))
+        .closest('[role="alert"]')
       expect(warning).toHaveTextContent(/download a backup/i)
       expect(within(warning as HTMLElement).getByRole('link', { name: /download a backup/i }))
         .toHaveAttribute('href', '#/admin')
@@ -751,7 +763,9 @@ describe('Keeping data safe', () => {
       full = false
       await cancelPolicy(0)
 
-      expect(screen.queryByText(/could not be saved/i)).not.toBeInTheDocument()
+      await waitFor(() =>
+        expect(screen.queryByText(/could not be saved/i)).not.toBeInTheDocument(),
+      )
       expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}').policies).toMatchObject([
         { status: 'cancelled' },
         { status: 'cancelled' },

@@ -51,6 +51,17 @@ function safeSequence(value: unknown): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
 }
 
+function highestReference<T>(
+  highest: number,
+  records: T[],
+  getReference: (record: T) => string,
+): number {
+  return records.reduce(
+    (current, record) => Math.max(current, referenceNumber(getReference(record))),
+    highest,
+  )
+}
+
 /** Raises the shared counters to the highest reference issued in any loaded book. */
 function reconcileSequences(state: ServerState): ServerState {
   const books: Array<Pick<AppState, 'quotes' | 'policies' | 'claims' | 'sequences'>> = [
@@ -60,28 +71,28 @@ function reconcileSequences(state: ServerState): ServerState {
   const sequences = {
     quote: books.reduce(
       (highest, book) =>
-        Math.max(
-          highest,
-          safeSequence(book.sequences?.quote),
-          ...book.quotes.map((quote) => referenceNumber(quote.reference)),
+        highestReference(
+          Math.max(highest, safeSequence(book.sequences?.quote)),
+          book.quotes,
+          (quote) => quote.reference,
         ),
       0,
     ),
     policy: books.reduce(
       (highest, book) =>
-        Math.max(
-          highest,
-          safeSequence(book.sequences?.policy),
-          ...book.policies.map((policy) => referenceNumber(policy.policyNumber)),
+        highestReference(
+          Math.max(highest, safeSequence(book.sequences?.policy)),
+          book.policies,
+          (policy) => policy.policyNumber,
         ),
       0,
     ),
     claim: books.reduce(
       (highest, book) =>
-        Math.max(
-          highest,
-          safeSequence(book.sequences?.claim),
-          ...book.claims.map((claim) => referenceNumber(claim.reference)),
+        highestReference(
+          Math.max(highest, safeSequence(book.sequences?.claim)),
+          book.claims,
+          (claim) => claim.reference,
         ),
       0,
     ),

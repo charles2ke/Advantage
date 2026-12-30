@@ -70,7 +70,12 @@ export function AssistantPage() {
                           key={link.path}
                           type="button"
                           className="button button--small"
-                          onClick={() => navigate(link.path)}
+                          onClick={() => {
+                            if (turn.reply.claim) {
+                              setDraft(turn.reply.claim)
+                            }
+                            navigate(link.path)
+                          }}
                         >
                           {link.label}
                         </button>
