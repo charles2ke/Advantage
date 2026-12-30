@@ -46,6 +46,14 @@ export function periodOn(policy: Policy, date: Date): PolicyPeriod | undefined {
   return policyPeriods(policy).find((period) => periodIncludes(period, date))
 }
 
+/** The period in force at an instant; claims use the separate day-based lookup. */
+export function periodAt(policy: Policy, instant: Date): PolicyPeriod | undefined {
+  const time = instant.getTime()
+  return policyPeriods(policy).find(
+    (period) => time >= new Date(period.startDate).getTime() && time < new Date(period.endDate).getTime(),
+  )
+}
+
 /** The terms in force on a date, before any change that took effect after it. */
 export function termsOn(period: PolicyPeriod, date: Date): CoverTerms {
   const day = startOfDay(date)

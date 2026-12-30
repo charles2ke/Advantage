@@ -5,7 +5,7 @@ import { claimStatusLabels } from '../domain/claims'
 import { formatCurrency, formatDate, formatWholeCurrency } from '../domain/format'
 import { getMarket } from '../domain/markets'
 import { describePaymentPlan, paymentFrequencyLabels } from '../domain/payments'
-import { latestPeriod, policyPeriods } from '../domain/periods'
+import { latestPeriod, periodAt, policyPeriods, termsOn } from '../domain/periods'
 import { policyStatusOn } from '../domain/policies'
 import { navigate } from '../router'
 import { useApp } from '../state/AppContext'
@@ -34,13 +34,20 @@ export function PolicySchedulePage({ policyNumber }: { policyNumber: string }) {
   }
 
   const product = getProduct(policy.productId)
-  const status = policyStatusOn(policy, new Date())
+  const now = new Date()
+  const status = policyStatusOn(policy, now)
+  const currentPeriod = periodAt(policy, now)
+  const period = currentPeriod ?? latestPeriod(policy)
+  const terms = termsOn(period, now)
   const coverages = product.coverages.filter((coverage) =>
-    policy.coverageIds.includes(coverage.id),
+    terms.coverageIds.includes(coverage.id),
   )
   const claims = claimsForPolicy(state, policy.policyNumber)
   const periods = policyPeriods(policy)
-  const billing = latestPeriod(policy).billing
+  const futurePeriod = currentPeriod
+    ? periods.find((candidate) => new Date(candidate.startDate).getTime() > now.getTime())
+    : undefined
+  const billing = period.billing
   const changes = periods.flatMap((period) => period.endorsements ?? [])
 
   return (
@@ -71,21 +78,21 @@ export function PolicySchedulePage({ policyNumber }: { policyNumber: string }) {
           <dl className="details">
             <div>
               <dt>Name</dt>
-              <dd>{policy.holder.fullName}</dd>
+              <dd>{terms.holder.fullName}</dd>
             </div>
             <div>
               <dt>Email</dt>
-              <dd>{policy.holder.email}</dd>
+              <dd>{terms.holder.email}</dd>
             </div>
             <div>
               <dt>Date of birth</dt>
-              <dd>{formatDate(policy.holder.dateOfBirth)}</dd>
+              <dd>{formatDate(terms.holder.dateOfBirth)}</dd>
             </div>
             <div>
               <dt>{getMarket(state.settings.market).postcodeLabel}</dt>
-              <dd>{policy.holder.postcode}</dd>
+              <dd>{terms.holder.postcode}</dd>
             </div>
-            {policy.additionalPeople?.map((person) => (
+            {terms.additionalPeople?.map((person) => (
               <div key={`${person.fullName}-${person.dateOfBirth}`}>
                 <dt>Also covered</dt>
                 <dd>
@@ -102,16 +109,16 @@ export function PolicySchedulePage({ policyNumber }: { policyNumber: string }) {
             <div>
               <dt>Cover period</dt>
               <dd>
-                {formatDate(policy.startDate)} – {formatDate(policy.endDate)}
+                {formatDate(period.startDate)} – {formatDate(period.endDate)}
               </dd>
             </div>
             <div>
               <dt>{product.sumInsured.label}</dt>
-              <dd>{formatWholeCurrency(policy.sumInsured)}</dd>
+              <dd>{formatWholeCurrency(terms.sumInsured)}</dd>
             </div>
             <div>
               <dt>Excess</dt>
-              <dd>{formatWholeCurrency(policy.excess)} for each claim</dd>
+              <dd>{formatWholeCurrency(terms.excess)} for each claim</dd>
             </div>
             <div>
               <dt>Optional extras</dt>
@@ -147,7 +154,7 @@ export function PolicySchedulePage({ policyNumber }: { policyNumber: string }) {
               <div key={factor.id}>
                 <dt>{factor.label}</dt>
                 <dd>
-                  {factor.options.find((option) => option.value === policy.riskAnswers[factor.id])
+                  {factor.options.find((option) => option.value === terms.riskAnswers[factor.id])
                     ?.label ?? 'Not recorded'}
                 </dd>
               </div>
@@ -160,10 +167,10 @@ export function PolicySchedulePage({ policyNumber }: { policyNumber: string }) {
 
         <section className="card">
           <h2>Premium</h2>
-          <PremiumSummary premium={policy.premium} />
+          <PremiumSummary premium={terms.premium} />
           {billing && (
             <p>
-              {paymentFrequencyLabels[billing.frequency]}: {describePaymentPlan(latestPeriod(policy))}.{' '}
+              {paymentFrequencyLabels[billing.frequency]}: {describePaymentPlan(period)}.{' '}
               <a className="no-print" href={`#/payments?policy=${policy.policyNumber}`}>
                 See the payments
               </a>
@@ -171,6 +178,32 @@ export function PolicySchedulePage({ policyNumber }: { policyNumber: string }) {
           )}
         </section>
       </div>
+
+      {futurePeriod && (
+        <section className="card section">
+          <h2>Future cover</h2>
+          <p>
+            This period starts on {formatDate(futurePeriod.startDate)}. Until then, the current
+            period above remains in force.
+          </p>
+          <dl className="details">
+            <div>
+              <dt>Cover period</dt>
+              <dd>
+                {formatDate(futurePeriod.startDate)} – {formatDate(futurePeriod.endDate)}
+              </dd>
+            </div>
+            <div>
+              <dt>{product.sumInsured.label}</dt>
+              <dd>{formatWholeCurrency(futurePeriod.sumInsured)}</dd>
+            </div>
+            <div>
+              <dt>Excess</dt>
+              <dd>{formatWholeCurrency(futurePeriod.excess)} for each claim</dd>
+            </div>
+          </dl>
+        </section>
+      )}
 
       {changes.length > 0 && (
         <section className="card section">
@@ -228,6 +261,8 @@ export function PolicySchedulePage({ policyNumber }: { policyNumber: string }) {
                   <tr key={period.startDate}>
                     <td>
                       {formatDate(period.startDate)} – {formatDate(period.endDate)}
+                      {period.startDate === currentPeriod?.startDate && ' (Current)'}
+                      {period.startDate === futurePeriod?.startDate && ' (Future)'}
                     </td>
                     <td>{formatWholeCurrency(period.sumInsured)}</td>
                     <td>{formatWholeCurrency(period.excess)}</td>

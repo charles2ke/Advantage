@@ -164,7 +164,7 @@ export function RemoteAppProvider({
   )
 
   const appValue = useMemo<AppContextValue>(
-    () => ({ state: state ?? emptyState, dispatch, saveFailed: false }),
+    () => ({ state: state ?? emptyState, dispatch, saveFailed: false, replaceAndSave: async () => false }),
     [dispatch, state],
   )
 

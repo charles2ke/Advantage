@@ -51,7 +51,7 @@ export interface ApiOptions {
   mailer?: Mailer
   /** Secret of the operator, who can reach every customer's records and change the settings. */
   apiToken: string
-  /** Whether customers can create their own accounts. On unless turned off. */
+  /** Whether customers can create their own accounts. Off unless explicitly enabled. */
   allowRegistration?: boolean
   /** Sign-in attempts each client may make per window. */
   loginLimit?: { windowMs: number; max: number }
@@ -372,17 +372,18 @@ export async function createApi(options: ApiOptions) {
   }
 
   function dispatch(
-    { customerId }: Caller,
+    caller: Caller,
     action: AppAction | ((current: AppState) => AppAction),
     refused: (current: AppState) => string[],
   ): Promise<AppState> {
     return exclusive(async () => {
-      const current = bookState(customerId)
+      revalidateSession(caller)
+      const current = bookState(caller.customerId)
       const next = appReducer(current, typeof action === 'function' ? action(current) : action)
       if (next === current) {
         throw new HttpError(409, refused(current))
       }
-      await commit(withBook(customerId, next))
+      await commit(withBook(caller.customerId, next))
       return next
     })
   }
@@ -481,6 +482,20 @@ export async function createApi(options: ApiOptions) {
       throw new HttpError(403, ['Only the operator can choose a customer.'])
     }
     return { isOperator: false, customerId: customer.id, session }
+  }
+
+  function revalidateSession(caller: Caller): void {
+    if (caller.isOperator) {
+      return
+    }
+    const live = customers().find((customer) => customer.id === caller.customerId)
+    const on = now().toISOString()
+    if (
+      !caller.session ||
+      !live?.sessions.some((session) => session.tokenHash === caller.session && session.expiresAt > on)
+    ) {
+      throw new HttpError(401, ['That session has changed. Sign in again.'])
+    }
   }
 
   function requireCustomer({ isOperator, customerId }: Caller): Customer {
@@ -587,6 +602,7 @@ export async function createApi(options: ApiOptions) {
         let id = ''
         let errors: string[] = []
         const next = await exclusive(async () => {
+          revalidateSession(caller)
           // The loyalty discount is worked out here, inside the queue, from the policies in force.
           const book = bookState(caller.customerId)
           id = recordId(chosen, book.quotes)
@@ -755,9 +771,10 @@ export async function createApi(options: ApiOptions) {
         if (!parsed.ok) {
           unprocessable(parsed.errors)
         }
-        const { change, id = newId() } = parsed.value
+        const { change, id = newId(), agreedAmount } = parsed.value
         const { id: policyId } = findPolicy(caller, params[0])
         const on = now()
+        let authoritativeAmount: number | undefined
         const next = await dispatch(
           caller,
           (current) => {
@@ -769,7 +786,28 @@ export async function createApi(options: ApiOptions) {
             if (reused) {
               throw new HttpError(409, ['There is already a change with this id.'])
             }
-            return { type: 'policy/adjusted', id, policyId, change, now: on.toISOString() }
+            const problems = validateAdjustment(policy, change, on, current.claims, current.settings)
+            if (problems.length > 0) {
+              throw new HttpError(422, problems)
+            }
+            const preview = previewAdjustment(policy!, change, {
+              now: on,
+              settings: current.settings,
+              claims: current.claims,
+              existingPolicies: countPoliciesInForce(current.policies, on, policyId),
+            })
+            if (agreedAmount !== undefined && agreedAmount !== preview.amount) {
+              throw new HttpError(422, ['The agreed amount no longer matches the server preview. Preview the change again.'])
+            }
+            authoritativeAmount = preview.amount
+            return {
+              type: 'policy/adjusted',
+              id,
+              policyId,
+              change,
+              now: on.toISOString(),
+              agreedAmount: authoritativeAmount,
+            }
           },
           ({ policies, claims, settings }) => {
             const policy = policies.find((candidate) => candidate.id === policyId)
@@ -906,6 +944,7 @@ export async function createApi(options: ApiOptions) {
           unprocessable([`${attachment.name} is not the size the claim says it is.`])
         }
         await exclusive(async () => {
+          revalidateSession(caller)
           const kept = bookState(caller.customerId).claims
             .flatMap((claim) => claim.attachments ?? [])
             .reduce((total, item) => total + (item.id ? item.size : 0), 0)
@@ -951,6 +990,7 @@ export async function createApi(options: ApiOptions) {
           unprocessable(parsed.errors)
         }
         await exclusive(async () => {
+          revalidateSession(caller)
           const book = bookState(caller.customerId)
           const next = appReducer(book, { type: 'notifications/dismissed', ids: parsed.value })
           if (next !== book) {
@@ -971,7 +1011,7 @@ export async function createApi(options: ApiOptions) {
       pattern: /^\/api\/account$/,
       isPublic: true,
       handle: async ({ body, client }) => {
-        if (options.allowRegistration === false) {
+        if (options.allowRegistration !== true) {
           throw new HttpError(403, ['New accounts are not being accepted.'])
         }
         countLogin(client)
@@ -993,6 +1033,7 @@ export async function createApi(options: ApiOptions) {
           policies: [],
           claims: [],
           dismissedNotifications: [],
+          sequences: { quote: 0, policy: 0, claim: 0 },
         }
         await exclusive(async () => {
           if (customers().some((candidate) => candidate.email === email)) {
@@ -1056,14 +1097,15 @@ export async function createApi(options: ApiOptions) {
       pattern: /^\/api\/session$/,
       handle: async ({ caller }) => {
         const { id } = requireCustomer(caller)
-        await exclusive(() =>
-          commit(
+        await exclusive(() => {
+          revalidateSession(caller)
+          return commit(
             withCustomer(id, (item) => ({
               ...item,
               sessions: item.sessions.filter((session) => session.tokenHash !== caller.session),
             })),
-          ),
-        )
+          )
+        })
         return { status: 204 }
       },
     },

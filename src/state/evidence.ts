@@ -40,7 +40,11 @@ function open(): Promise<IDBDatabase> {
 /** Runs one transaction and resolves with its result once it has been saved. */
 async function run<T>(
   mode: IDBTransactionMode,
-  work: (store: IDBObjectStore, done: (value: T) => void) => void,
+  work: (
+    store: IDBObjectStore,
+    done: (value: T) => void,
+    fail: (reason?: unknown) => void,
+  ) => void,
 ): Promise<T | undefined> {
   const database = await open()
   try {
@@ -50,9 +54,13 @@ async function run<T>(
       transaction.oncomplete = () => resolve(result)
       transaction.onabort = () => reject(transaction.error)
       transaction.onerror = () => reject(transaction.error)
-      work(transaction.objectStore(STORE), (value) => {
-        result = value
-      })
+      work(
+        transaction.objectStore(STORE),
+        (value) => {
+          result = value
+        },
+        reject,
+      )
     })
   } finally {
     database.close()
@@ -80,10 +88,21 @@ function storedIds(): Promise<string[] | undefined> {
 }
 
 /** Keeps a file, encrypted when there is a key. */
-export async function saveEvidence(id: string, file: Blob, key: CryptoKey | null): Promise<void> {
+export async function saveEvidence(
+  id: string,
+  file: Blob,
+  key: CryptoKey | null,
+  isCurrent?: () => boolean,
+): Promise<void> {
   const data = await file.arrayBuffer()
   const stored: StoredFile = key ? await encrypt(id, data, key) : { id, data }
-  await run('readwrite', (store) => store.put(stored))
+  await run('readwrite', (store, _done, fail) => {
+    if (isCurrent && !isCurrent()) {
+      fail(new EvidenceError('The account changed before this file could be kept.'))
+      return
+    }
+    store.put(stored)
+  })
 }
 
 /** The file, or null when it is not kept in this browser. */
@@ -111,14 +130,20 @@ export async function readEvidence(
 }
 
 /** Encrypts every file that is not encrypted yet. Safe to run again after an interruption. */
-export async function encryptAllEvidence(key: CryptoKey): Promise<void> {
+export async function encryptAllEvidence(key: CryptoKey, isCurrent?: () => boolean): Promise<void> {
   for (const id of (await storedIds()) ?? []) {
+    if (isCurrent && !isCurrent()) {
+      return
+    }
     const stored = await load(id)
     if (!stored || stored.iv) {
       continue
     }
     const encrypted = await encrypt(id, stored.data, key)
     await run('readwrite', (store) => {
+      if (isCurrent && !isCurrent()) {
+        return
+      }
       // The file may have been deleted or encrypted by another tab in the meantime.
       const request = store.get(id)
       request.onsuccess = () => {

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createApiServer, rateLimitKey, type ApiOptions } from '../server/app'
-import { fileStore, memoryStore, type StateStore } from '../server/store'
+import { fileStore, memoryStore, readServerState, type StateStore } from '../server/store'
 import { defaultSettings } from '../src/domain/settings'
 import { emptyState } from '../src/state/storage'
 
@@ -323,6 +323,29 @@ describe('fileStore', () => {
 
   afterEach(async () => {
     await rm(directory, { recursive: true, force: true })
+  })
+
+  it('raises shared sequences to counters kept in customer books', () => {
+    const state = readServerState({
+      ...emptyState,
+      sequences: { quote: 1, policy: 2, claim: 3 },
+      customers: [
+        {
+          id: 'customer-1',
+          name: 'Ana',
+          email: 'ana@example.com',
+          passwordHash: 'hash',
+          createdAt: '2026-03-01T09:30:00.000Z',
+          sessions: [],
+          quotes: [],
+          policies: [],
+          claims: [],
+          dismissedNotifications: [],
+          sequences: { quote: 8, policy: 12, claim: 5 },
+        },
+      ],
+    })
+    expect(state?.sequences).toEqual({ quote: 8, policy: 12, claim: 5 })
   })
 
   it('keeps the data between restarts in a file only the owner can read', async () => {

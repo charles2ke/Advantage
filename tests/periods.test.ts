@@ -6,7 +6,7 @@ import {
   validateClaimInput,
   type ClaimInput,
 } from '../src/domain/claims'
-import { periodOn, policyPeriods } from '../src/domain/periods'
+import { periodAt, periodOn, policyPeriods } from '../src/domain/periods'
 import { cancellationRefund, cancelPolicy, issuePolicy, renewPolicy } from '../src/domain/policies'
 import { createQuote } from '../src/domain/rating'
 import type { PremiumBreakdown } from '../src/domain/types'
@@ -62,6 +62,17 @@ describe('period history', () => {
     expect(periodOn(renewedEarly, new Date('2027-01-01'))?.sumInsured).toBe(100000)
     expect(periodOn(renewedEarly, new Date('2025-12-31'))).toBeUndefined()
     expect(periodOn(renewedEarly, new Date('2028-01-01'))).toBeUndefined()
+  })
+
+  it('finds cover at exact instants without changing the date-only claims lookup', () => {
+    const midday = issuePolicy(quote, { id: 'midday', sequence: 2, startDate: new Date('2026-01-01T12:00:00Z') })
+    const renewed = renewPolicy(midday, new Date('2026-12-20T00:00:00Z'))
+    expect(periodAt(midday, new Date('2026-01-01T11:59:59Z'))).toBeUndefined()
+    expect(periodAt(midday, new Date('2027-01-01T11:59:59Z'))?.startDate).toBe(midday.startDate)
+    expect(periodAt(midday, new Date('2027-01-01T12:00:00Z'))).toBeUndefined()
+    expect(periodAt(renewed, new Date('2027-01-01T11:59:59Z'))?.startDate).toBe(midday.startDate)
+    expect(periodAt(renewed, new Date('2027-01-01T12:00:00Z'))?.startDate).toBe(renewed.startDate)
+    expect(periodOn(renewed, new Date('2027-01-01T00:00:00Z'))?.startDate).toBe(renewed.startDate)
   })
 })
 

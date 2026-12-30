@@ -206,9 +206,21 @@ export function outstandingInstalments(policy: Policy, on: Date): Instalment[] {
 }
 
 export function describePaymentPlan(period: PolicyPeriod): string {
-  return period.billing?.frequency === 'monthly'
-    ? `${formatCurrency(period.premium.monthly)} a month`
-    : `${formatCurrency(period.premium.total)} a year`
+  const billing = period.billing
+  if (!billing) return `${formatCurrency(period.premium.total)} a year`
+  const regular = billing.instalments.filter((item) =>
+    billing.frequency === 'monthly' ? /^Instalment \d+ of \d+$/.test(item.description) : item.description === 'Annual premium',
+  )
+  if (regular.length === 0) return 'No regular instalments'
+  const amounts = regular.map((item) => item.amount)
+  const min = Math.min(...amounts)
+  const max = Math.max(...amounts)
+  if (billing.frequency === 'monthly') {
+    return min === max
+      ? `${formatCurrency(min)} a month`
+      : `${formatCurrency(min)}–${formatCurrency(max)} per instalment`
+  }
+  return `${formatCurrency(regular[0].amount)} a year${billing.instalments.length > regular.length ? ', plus changes' : ''}`
 }
 
 /** A payment method while the customer is still filling it in. */

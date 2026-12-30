@@ -17,6 +17,8 @@ import type { Policy } from '../domain/types'
 import { navigate } from '../router'
 import { newId, useApp } from '../state/AppContext'
 import { policyByNumber } from '../state/selectors'
+import { useRemote } from '../state/RemoteContext'
+import { previewPolicyAdjustment } from '../state/remote'
 
 type Topic = 'address' | 'people' | 'cover'
 
@@ -51,6 +53,7 @@ export function PolicyChangePage({ policyNumber }: { policyNumber: string }) {
 
 function ChangeForm({ policy }: { policy: Policy }) {
   const { state, dispatch } = useApp()
+  const { session } = useRemote()
   const product = getProduct(policy.productId)
   const [topic, setTopic] = useState<Topic | null>(null)
   const [draft, setDraft] = useState<PolicyAdjustment>({})
@@ -94,22 +97,31 @@ function ChangeForm({ policy }: { policy: Policy }) {
   }
 
   /** Checks the change and works out its price. Null when it cannot be made. */
-  function rate(now: Date): AdjustmentPreview | null {
+  async function rate(now: Date): Promise<AdjustmentPreview | null> {
     const found = validateAdjustment(policy, draft, now, state.claims, state.settings)
     setErrors(found)
-    return found.length > 0
-      ? null
-      : previewAdjustment(policy, draft, {
-          now,
-          settings: state.settings,
-          claims: state.claims,
-          existingPolicies: countPoliciesInForce(state.policies, now, policy.id),
-        })
+    if (found.length > 0) {
+      return null
+    }
+    if (session) {
+      try {
+        return await previewPolicyAdjustment(session, policy.policyNumber, draft)
+      } catch (error) {
+        setErrors([error instanceof Error ? error.message : 'The server could not preview this change.'])
+        return null
+      }
+    }
+    return previewAdjustment(policy, draft, {
+      now,
+      settings: state.settings,
+      claims: state.claims,
+      existingPolicies: countPoliciesInForce(state.policies, now, policy.id),
+    })
   }
 
-  function confirm() {
+  async function confirm() {
     const now = new Date()
-    const latest = rate(now)
+    const latest = await rate(now)
     // A price that moved since it was shown, for example past midnight, is shown again first.
     if (!latest || JSON.stringify(latest) !== JSON.stringify(preview)) {
       setPreview(latest)
@@ -121,6 +133,7 @@ function ChangeForm({ policy }: { policy: Policy }) {
       policyId: policy.id,
       change: draft,
       now: now.toISOString(),
+      ...(session ? { agreedAmount: latest.amount } : {}),
     })
     setDone(latest)
     setTopic(null)
@@ -270,7 +283,7 @@ function ChangeForm({ policy }: { policy: Policy }) {
           label="Confirm the change"
           actions={
             <>
-              <button type="button" className="button" onClick={confirm}>
+              <button type="button" className="button" onClick={() => void confirm()}>
                 Confirm the change
               </button>
               <button
@@ -303,7 +316,11 @@ function ChangeForm({ policy }: { policy: Policy }) {
         </ConfirmPanel>
       ) : (
         <div className="button-row">
-          <button type="button" className="button" onClick={() => setPreview(rate(new Date()))}>
+          <button
+            type="button"
+            className="button"
+            onClick={async () => setPreview(await rate(new Date()))}
+          >
             See what this costs
           </button>
           <button

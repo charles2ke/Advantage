@@ -456,6 +456,26 @@ describe('Account and encryption', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('already been used or replaced')
   })
 
+  it('clears a recovery key displayed here when another tab replaces its wrapper', async () => {
+    const user = userEvent.setup()
+    await createAccount(user)
+    const recoveryKey = document.querySelector('.recovery-key')!.textContent!
+    const vault = await vi.importActual<typeof import('../src/state/vault')>(
+      '../src/state/vault',
+    )
+    const before = JSON.parse(localStorage.getItem(ACCOUNT_KEY)!)
+    const dataKey = await vault.unlockWithPassword(before, PASSWORD)
+    const replaced = await vault.issueRecoveryKey(before, dataKey!)
+
+    localStorage.setItem(ACCOUNT_KEY, JSON.stringify(replaced.account))
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNT_KEY }))
+    })
+
+    await waitFor(() => expect(screen.queryByText(recoveryKey)).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Lock now' })).toBeInTheDocument()
+  })
+
   it('does not overwrite a recovery key replaced while recovery is in progress', async () => {
     seedPolicy()
     const user = userEvent.setup()

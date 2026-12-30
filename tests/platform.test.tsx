@@ -15,6 +15,10 @@ import { emptyState, loadState, saveState } from '../src/state/storage'
 import { AdditionalPeopleFields } from '../src/components/AdditionalPeopleFields'
 import { getProduct } from '../src/domain/catalog'
 import { NotificationsPage } from '../src/pages/NotificationsPage'
+import { PolicySchedulePage } from '../src/pages/PolicySchedulePage'
+import { ProofPage } from '../src/pages/ProofPage'
+import { adjustPolicy } from '../src/domain/adjustments'
+import { defaultSettings } from '../src/domain/settings'
 
 const today = new Date().toISOString().slice(0, 10)
 
@@ -147,6 +151,29 @@ describe('changing a policy', () => {
 })
 
 describe('periods of cover', () => {
+  it('shows current terms separately from an early renewal period', () => {
+    const state = [
+      ...buy(daysAgo(350)),
+      { type: 'policy/renewed', policyId: 'p1', now: daysAgo(1) } as const,
+    ].reduce(appReducer, emptyState)
+    const policy = state.policies[0]
+    policy.previousPeriods![0].sumInsured = 20000
+    policy.sumInsured = 30000
+    saveState(state, localStorage)
+    window.location.hash = `/policies/${number}/schedule`
+    render(
+      <AppProvider>
+        <App />
+      </AppProvider>,
+    )
+
+    const cover = screen.getByRole('heading', { name: 'Cover' }).closest('section')!
+    expect(within(cover).getByText('£20,000')).toBeInTheDocument()
+    const future = screen.getByRole('heading', { name: 'Future cover' }).closest('section')!
+    expect(future).toHaveTextContent('£30,000')
+    expect(future).toHaveTextContent('Until then, the current period above remains in force.')
+  })
+
   it('still takes a claim for an incident before an early renewal', async () => {
     const user = userEvent.setup()
     open(
@@ -161,6 +188,38 @@ describe('periods of cover', () => {
 
     expect(screen.getByText(/CLM-000001 submitted/)).toBeInTheDocument()
   })
+
+  it('shows the in-force period and terms on the schedule before a future change and early renewal', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-30T12:00:00Z'))
+      const state = [
+        ...buy('2026-01-01T12:00:00Z'),
+        { type: 'policy/renewed', policyId: 'p1', now: '2026-12-20T12:00:00Z' } as AppAction,
+      ].reduce(appReducer, emptyState)
+      const changed = adjustPolicy(state.policies[0], { sumInsured: 30000 }, {
+        id: 'change', now: new Date(), settings: defaultSettings, claims: [], existingPolicies: 0,
+      })
+      const value = {
+        state: { ...state, policies: [changed] },
+        dispatch: () => undefined,
+        saveFailed: false,
+        replaceAndSave: async () => false,
+      }
+      const page = render(<AppContext.Provider value={value}><PolicySchedulePage policyNumber={number} /></AppContext.Provider>)
+      const cover = screen.getByRole('heading', { name: 'Cover' }).closest('section')!
+      expect(within(cover).getByText('£20,000')).toBeInTheDocument()
+      expect(cover).toHaveTextContent('01 Jan 2026 – 01 Jan 2027')
+      vi.setSystemTime(new Date('2026-12-31T12:00:00Z'))
+      page.rerender(<AppContext.Provider value={value}><PolicySchedulePage policyNumber={number} /></AppContext.Provider>)
+      expect(within(cover).getByText('£30,000')).toBeInTheDocument()
+      vi.setSystemTime(new Date('2027-01-01T12:00:00Z'))
+      page.rerender(<AppContext.Provider value={value}><PolicySchedulePage policyNumber={number} /></AppContext.Provider>)
+      expect(cover).toHaveTextContent('01 Jan 2027 – 01 Jan 2028')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('claim files', () => {
@@ -168,7 +227,9 @@ describe('claim files', () => {
     const state = buy(daysAgo(10)).reduce(appReducer, emptyState)
     window.location.hash = '/claims'
     const content = (scope: string) => (
-      <AppContext.Provider value={{ state, dispatch: () => undefined, saveFailed: false }}>
+      <AppContext.Provider
+        value={{ state, dispatch: () => undefined, saveFailed: false, replaceAndSave: async () => false }}
+      >
         <ClaimDraftScopeProvider scope={scope}>
           <App />
         </ClaimDraftScopeProvider>
@@ -239,7 +300,7 @@ describe('alerts', () => {
     const state = actions.reduce(appReducer, emptyState)
     const dispatch = vi.fn()
     render(
-      <AppContext.Provider value={{ state, dispatch, saveFailed: false }}>
+      <AppContext.Provider value={{ state, dispatch, saveFailed: false, replaceAndSave: async () => false }}>
         <NotificationsPage />
       </AppContext.Provider>,
     )
@@ -283,6 +344,43 @@ describe('proof of insurance', () => {
   it('shows none for a policy that has ended', () => {
     open(buy(daysAgo(400)), `/policies/${number}/proof`)
     expect(screen.queryByRole('button', { name: 'Share proof' })).not.toBeInTheDocument()
+  })
+
+  it('keeps proof available until the exact expiry instant, then removes it', () => {
+    const started = '2029-01-01T12:00:00.000Z'
+    try {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2030-01-01T11:59:59.999Z'))
+      const beforeExpiry = open(buy(started), `/policies/${number}/proof`)
+      expect(screen.getByRole('button', { name: 'Share proof' })).toBeInTheDocument()
+      beforeExpiry.unmount()
+
+      vi.setSystemTime(new Date('2030-01-01T12:00:00.000Z'))
+      open(buy(started), `/policies/${number}/proof`)
+      expect(screen.queryByRole('button', { name: 'Share proof' })).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows proof until the exact expiry and not before cover begins', () => {
+    vi.useFakeTimers()
+    try {
+      const state = buy('2026-01-01T12:00:00Z').reduce(appReducer, emptyState)
+      const value = { state, dispatch: () => undefined, saveFailed: false, replaceAndSave: async () => false }
+      const content = <AppContext.Provider value={value}><ProofPage policyNumber={number} /></AppContext.Provider>
+      vi.setSystemTime(new Date('2026-01-01T11:59:59Z'))
+      const page = render(content)
+      expect(screen.queryByRole('region', { name: 'Proof of insurance card' })).not.toBeInTheDocument()
+      vi.setSystemTime(new Date('2027-01-01T11:59:59Z'))
+      page.rerender(<AppContext.Provider value={value}><ProofPage policyNumber={number} /></AppContext.Provider>)
+      expect(screen.getByRole('region', { name: 'Proof of insurance card' })).toBeInTheDocument()
+      vi.setSystemTime(new Date('2027-01-01T12:00:00Z'))
+      page.rerender(<AppContext.Provider value={value}><ProofPage policyNumber={number} /></AppContext.Provider>)
+      expect(screen.queryByRole('region', { name: 'Proof of insurance card' })).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

@@ -384,12 +384,16 @@ export function parseInstalmentId(body: unknown): Parsed<string> {
 }
 
 /** Reads a mid-term change; the rules for each change are checked against the policy. */
-export function parseAdjustment(body: unknown): Parsed<{ id?: string; change: PolicyAdjustment }> {
+export function parseAdjustment(
+  body: unknown,
+): Parsed<{ id?: string; change: PolicyAdjustment; agreedAmount?: number }> {
   if (!isRecord(body)) {
     return { ok: false, errors: ['Send the changes as a JSON object.'] }
   }
   const errors: string[] = []
   const id = identifier(body.id, errors)
+  const agreedAmount =
+    body.agreedAmount === undefined ? undefined : number(body.agreedAmount, 'The agreed amount', errors)
   const change: PolicyAdjustment = {}
   if (body.postcode !== undefined) {
     change.postcode = text(body.postcode, 'The postcode', errors, 16)
@@ -420,7 +424,7 @@ export function parseAdjustment(body: unknown): Parsed<{ id?: string; change: Po
       change.coverageIds = [...new Set(body.coverageIds)]
     }
   }
-  return result({ id, change }, errors)
+  return result({ id, change, agreedAmount }, errors)
 }
 
 function isStringList(value: unknown): value is string[] {

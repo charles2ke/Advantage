@@ -2,6 +2,7 @@ import { isSupportedBaseUrl, normaliseBaseUrl } from '../integrations/http'
 import type { ClaimAttachment } from '../domain/types'
 import type { AppAction } from './appReducer'
 import { coerceState, type AppState } from './storage'
+import type { AdjustmentPreview, PolicyAdjustment } from '../domain/adjustments'
 
 /** A customer signed in to an Advantage API server. */
 export interface RemoteSession {
@@ -190,6 +191,23 @@ export async function fetchState(session: RemoteSession): Promise<AppState> {
   return coerceState(state)
 }
 
+/** Prices a mid-term policy change using the server's own tariff and clock. */
+export async function previewPolicyAdjustment(
+  session: RemoteSession,
+  policyNumber: string,
+  change: PolicyAdjustment,
+): Promise<AdjustmentPreview> {
+  const { preview } = await sendJson(session, {
+    method: 'POST',
+    path: `/policies/${encodeURIComponent(policyNumber)}/adjustments/preview`,
+    json: change,
+  })
+  if (!isRecord(preview) || typeof preview.amount !== 'number') {
+    throw new RemoteError(200, 'The answer did not come from an Advantage server.')
+  }
+  return preview as unknown as AdjustmentPreview
+}
+
 /**
  * The request that makes a change on the server, or undefined for changes only an operator makes.
  * `policyNumber` finds the number the server gave a policy, which can differ from the one shown
@@ -222,7 +240,11 @@ export function requestForAction(
       return {
         method: 'POST',
         path: policyPath(action.policyId, 'adjustments'),
-        json: { ...action.change, id: action.id },
+        json: {
+          ...action.change,
+          id: action.id,
+          ...(action.agreedAmount === undefined ? {} : { agreedAmount: action.agreedAmount }),
+        },
       }
     case 'policy/payment-method-set':
       return {

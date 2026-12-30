@@ -63,7 +63,21 @@ function sameAccount(a: Account | null, b: Account | null): boolean {
   return !!a && !!b && a.createdAt === b.createdAt && a.password.salt === b.password.salt
 }
 
-export function AppProvider({ children }: { children: ReactNode }) {
+function sameRecoveryWrapper(a: Account | null, b: Account | null): boolean {
+  return (
+    a?.recovery?.createdAt === b?.recovery?.createdAt &&
+    a?.recovery?.key.iv === b?.recovery?.key.iv &&
+    a?.recovery?.key.data === b?.recovery?.key.data
+  )
+}
+
+export function AppProvider({
+  children,
+  onPrepareToLeave,
+}: {
+  children: ReactNode
+  onPrepareToLeave?: (prepare: (() => Promise<void>) | null) => void
+}) {
   const [account, setAccount] = useState<Account | null>(() => loadAccount(browserStorage()))
   const [state, dispatch] = useReducer(appReducer, undefined, () =>
     // A locked account's data stays encrypted until it is unlocked.
@@ -84,6 +98,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // Encrypted saves run one after another so that an older one never lands last.
   const saving = useRef<Promise<void>>(Promise.resolve())
   const [saveFailed, setSaveFailed] = useState(false)
+
+  const isEvidenceKeyCurrent = useCallback((key: CryptoKey | null, expected: Account | null) => {
+    if (dataKey.current !== key) {
+      return false
+    }
+    const stored = loadAccount(browserStorage())
+    return expected ? !!key && sameAccount(stored, expected) : !stored
+  }, [])
 
   const enqueueSave = useCallback((next: AppState, key: CryptoKey): Promise<boolean> => {
     const result = saving.current.then(async () => {
@@ -142,6 +164,59 @@ export function AppProvider({ children }: { children: ReactNode }) {
     replaceState(emptyState)
   }, [replaceState])
 
+  const prepareToLeave = useCallback(async () => {
+    const key = dataKey.current
+    if (status === 'open') {
+      if (!saveState(stateRef.current)) {
+        throw new Error(
+          'Your local changes could not be saved. Free up browser storage and try again, or save or discard them before signing in.',
+        )
+      }
+      return
+    }
+    if (status !== 'unlocked' || !key) {
+      throw new Error('Unlock your local data before switching to an online account.')
+    }
+    await saving.current
+    while (dataKey.current === key) {
+      const current = stateRef.current
+      if (!(await enqueueSave(current, key))) {
+        throw new Error(
+          'Your local changes could not be saved. Free up browser storage and try again, or save or discard them before signing in.',
+        )
+      }
+      if (current === stateRef.current) {
+        return
+      }
+    }
+    throw new Error('Your local account changed. Try again before switching to an online account.')
+  }, [enqueueSave, status])
+
+  useEffect(() => {
+    onPrepareToLeave?.(prepareToLeave)
+    return () => onPrepareToLeave?.(null)
+  }, [onPrepareToLeave, prepareToLeave])
+
+  const replaceAndSave = useCallback(async (next: AppState) => {
+    const key = dataKey.current
+    let saved = false
+    if (status === 'open') {
+      saved = saveState(next)
+    } else if (status === 'unlocked' && key) {
+      await saving.current
+      saved = await enqueueSave(next, key)
+      saved = saved && dataKey.current === key
+    }
+    if (!saved) {
+      setSaveFailed(true)
+      return false
+    }
+    stateFromStorage.current = next
+    dispatch({ type: 'state/replaced', state: next })
+    setSaveFailed(false)
+    return true
+  }, [enqueueSave, status])
+
   const lock = useCallback(async () => {
     const key = dataKey.current
     if (!key) return false
@@ -193,6 +268,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setAccount(stored)
         return
       }
+      if (!sameRecoveryWrapper(stored, current)) {
+        setNewRecoveryKey(null)
+      }
       setAccount(stored)
       if (event.key === VAULT_KEY || event.key === null) {
         try {
@@ -231,10 +309,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setUnlocked(true)
       // Finishes the job if encrypting the files was interrupted when the account was created.
       if (isEvidenceSupported()) {
-        encryptAllEvidence(key).catch(() => undefined)
+        encryptAllEvidence(key, () => isEvidenceKeyCurrent(key, expected)).catch(() => undefined)
       }
     },
-    [replaceState],
+    [isEvidenceKeyCurrent, replaceState],
   )
 
   /** Saves a change to the unlocked account, unless another tab changed the account meanwhile. */
@@ -311,7 +389,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (!isEvidenceSupported()) {
           return true
         }
-        return encryptAllEvidence(created.dataKey).then(
+        return encryptAllEvidence(created.dataKey, () =>
+          isEvidenceKeyCurrent(created.dataKey, created.account),
+        ).then(
           () => true,
           () => false,
         )
@@ -438,16 +518,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
         replaceState(emptyState)
       },
     }),
-    [account, discardAndLock, lock, newRecoveryKey, replaceState, status, unlockWith, updateAccount],
+    [
+      account,
+      discardAndLock,
+      isEvidenceKeyCurrent,
+      lock,
+      newRecoveryKey,
+      replaceState,
+      status,
+      unlockWith,
+      updateAccount,
+    ],
   )
 
-  const value = useMemo(() => ({ state, dispatch, saveFailed }), [state, saveFailed])
+  const value = useMemo(
+    () => ({ state, dispatch, saveFailed, replaceAndSave }),
+    [replaceAndSave, saveFailed, state],
+  )
 
   const evidenceValue = useMemo<EvidenceContextValue>(
     () => ({
       save: (_claimId, { id }, file) =>
         id
-          ? saveEvidence(id, file, dataKey.current)
+          ? saveEvidence(id, file, dataKey.current, () =>
+              isEvidenceKeyCurrent(dataKey.current, accountRef.current),
+            )
           : Promise.reject(new Error('This file has no identifier.')),
       read: async (_claimId, { id, type }) =>
         id && isEvidenceSupported() ? readEvidence(id, type, dataKey.current) : null,
@@ -457,7 +552,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       },
     }),
-    [],
+    [isEvidenceKeyCurrent],
   )
 
   // Set while rendering, so that every page below writes dates and amounts for the market.

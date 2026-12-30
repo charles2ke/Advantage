@@ -47,8 +47,10 @@ export function fileEvidenceStore(directory: string): EvidenceStore {
       await mkdir(directory, { recursive: true, mode: 0o700 })
       writes += 1
       const temporary = `${path}.${process.pid}.${writes}.tmp`
+      let created = false
       try {
         const file = await open(temporary, 'wx', 0o600)
+        created = true
         try {
           await file.writeFile(bytes)
           await file.sync()
@@ -56,15 +58,19 @@ export function fileEvidenceStore(directory: string): EvidenceStore {
           await file.close()
         }
         // Unlike a rename, a link never replaces a file that is already there.
-        await link(temporary, path)
-        return true
-      } catch (error) {
-        if (hasCode(error, 'EEXIST')) {
-          return false
+        try {
+          await link(temporary, path)
+          return true
+        } catch (error) {
+          if (hasCode(error, 'EEXIST')) {
+            return false
+          }
+          throw error
         }
-        throw error
       } finally {
-        await rm(temporary, { force: true })
+        if (created) {
+          await rm(temporary, { force: true })
+        }
       }
     },
     async read(key) {

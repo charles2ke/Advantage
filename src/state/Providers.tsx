@@ -22,6 +22,13 @@ export function Providers({ children }: { children: ReactNode }) {
 
   const queue = useRef<Promise<unknown>>(Promise.resolve())
   const current = useRef(session)
+  const prepareLocalToLeave = useRef<(() => Promise<void>) | null>(null)
+  const registerPrepareToLeave = useCallback(
+    (prepare: (() => Promise<void>) | null) => {
+      prepareLocalToLeave.current = prepare
+    },
+    [],
+  )
 
   const runInOrder = useCallback((request: () => Promise<void>): Promise<void> => {
     const result = queue.current.then(request)
@@ -60,10 +67,12 @@ export function Providers({ children }: { children: ReactNode }) {
       problem,
       dismissProblem: () => setProblem(null),
       async signIn(url, email, password) {
+        await prepareLocalToLeave.current?.()
         change(await signIn(url, email, password))
         setProblem(null)
       },
       async register(url, account) {
+        await prepareLocalToLeave.current?.()
         change(await register(url, account))
         setProblem(null)
       },
@@ -91,7 +100,7 @@ export function Providers({ children }: { children: ReactNode }) {
           {children}
         </RemoteAppProvider>
       ) : (
-        <AppProvider>{children}</AppProvider>
+        <AppProvider onPrepareToLeave={registerPrepareToLeave}>{children}</AppProvider>
       )}
     </RemoteContext.Provider>
   )

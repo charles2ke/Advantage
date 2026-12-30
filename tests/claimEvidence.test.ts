@@ -1,5 +1,5 @@
 import { deflateSync } from 'node:zlib'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   extractClaimDetails,
   findDate,
@@ -260,7 +260,7 @@ describe('readClaimFile', () => {
     expect(await readClaimFile(photo, policies, failing)).toEqual({ incidentDate: '2026-05-20' })
   })
 
-  it('reads the page images of a scanned PDF, but not of one with text', async () => {
+  it('combines selectable text with OCR from scanned pages in the same PDF', async () => {
     const scan = (content: string) =>
       new Uint8Array(
         Buffer.concat([
@@ -270,12 +270,29 @@ describe('readClaimFile', () => {
         ]),
       )
     expect(pdfPageImages(scan('q Q'))).toHaveLength(1)
-    const recognise = async () => 'Total: 1250'
-    const asFile = (content: string) => new File([scan(content)], 'scan.pdf', { type: 'application/pdf' })
+    const recognise = vi.fn(async () => 'Date of incident: 20/05/2026\nAmount claimed: £480')
+    const file = new File(
+      [scan('BT (Policy number: ADV-AUTO-000001) Tj ET')],
+      'mixed-scan.pdf',
+      { type: 'application/pdf' },
+    )
 
-    expect(await readClaimFile(asFile('q Q'), policies, recognise)).toEqual({ amountClaimed: 1250 })
-    expect(await readClaimFile(asFile('BT (Total: 99) Tj ET'), policies, recognise)).toEqual({
+    expect(await readClaimFile(file, policies, recognise)).toEqual({
+      policyNumber: 'ADV-AUTO-000001',
+      incidentDate: '2026-05-20',
+      amountClaimed: 480,
+    })
+    expect(recognise).toHaveBeenCalledOnce()
+    await expect(readClaimFile(file, policies, async () => Promise.reject(new Error('OCR failed'))))
+      .resolves.toEqual({ policyNumber: 'ADV-AUTO-000001' })
+
+    const textOnlyRecogniser = vi.fn(async () => 'Amount claimed: £999')
+    const textOnly = new File([pdf('BT (Total: 99) Tj ET', false)], 'text.pdf', {
+      type: 'application/pdf',
+    })
+    expect(await readClaimFile(textOnly, policies, textOnlyRecogniser)).toEqual({
       amountClaimed: 99,
     })
+    expect(textOnlyRecogniser).not.toHaveBeenCalled()
   })
 })

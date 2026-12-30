@@ -59,6 +59,18 @@ describe('evidence files', () => {
     expect(await (await readEvidence('a', '', key))?.text()).toBe('photo of the damage')
   })
 
+  it('does not save or encrypt files after the account key is no longer current', async () => {
+    const key = await newKey()
+    await expect(saveEvidence('stale', photo, key, () => false)).rejects.toThrow(
+      'account changed',
+    )
+    await saveEvidence('plain', photo, null)
+    await encryptAllEvidence(key, () => false)
+
+    expect(await readEvidence('stale', '', null)).toBeNull()
+    expect(await (await readEvidence('plain', '', null))?.text()).toBe('photo of the damage')
+  })
+
   it('deletes files that no claim refers to', async () => {
     await saveEvidence('a', photo, null)
     await saveEvidence('b', photo, null)

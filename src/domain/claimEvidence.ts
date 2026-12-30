@@ -477,12 +477,16 @@ export async function readClaimFile(
     if (file.type === 'application/pdf' || hasExtension(file.name, ['.pdf'])) {
       const bytes = new Uint8Array(await file.arrayBuffer())
       let text = await readPdfText(bytes)
-      if (!text.trim() && recognise) {
+      if (recognise) {
         const pages: string[] = []
         for (const image of pdfPageImages(bytes)) {
-          pages.push(await recognise(image))
+          try {
+            pages.push(await recognise(image))
+          } catch {
+            // Text already extracted from other pages is still useful.
+          }
         }
-        text = pages.join('\n')
+        text = [text, ...pages].filter((page) => page.trim()).join('\n')
       }
       return extractClaimDetails(text, policyNumbers)
     }

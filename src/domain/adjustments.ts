@@ -2,7 +2,7 @@ import { getProduct } from './catalog'
 import { claimsInPeriod } from './claims'
 import { daysBetween, MS_PER_DAY, startOfDay } from './dates'
 import { formatDate, formatWholeCurrency } from './format'
-import { adjustBilling, createBilling, instalmentFactor } from './payments'
+import { adjustBilling, createBilling, INSTALMENTS_PER_YEAR } from './payments'
 import { coverTerms, policyPeriods, withPeriods } from './periods'
 import { policyStatusOn } from './policies'
 import { ratePremium, roundCurrency, validateAdditionalPeople } from './rating'
@@ -251,6 +251,8 @@ interface AdjustmentOptions {
   claims: Claim[]
   /** Other policies in force, for the loyalty discount. */
   existingPolicies: number
+  /** The amount agreed by a server preview. */
+  agreedAmount?: number
 }
 
 interface PeriodAdjustment {
@@ -275,12 +277,15 @@ function adjustPeriod(
   const premium = rateChange(policy, period, after, options.settings, options.existingPolicies)
   const share = daysBetween(effectiveDate, end) / daysBetween(start, end)
   const difference = roundCurrency((premium.total - period.premium.total) * share)
+  const loadedDifference = period.billing?.frequency === 'monthly'
+    ? roundCurrency((premium.monthly - period.premium.monthly) * INSTALMENTS_PER_YEAR * share)
+    : difference
   const refundWithheld =
-    difference < 0 && claimsInPeriod(policy, period, options.claims).length > 0
+    loadedDifference < 0 && claimsInPeriod(policy, period, options.claims).length > 0
   const adjustment = refundWithheld ? 0 : difference
   const { applicant, ...terms } = after
   const changed: PolicyPeriod = { ...period, ...terms, holder: applicant, premium }
-  const amount = roundCurrency(adjustment * instalmentFactor(changed))
+  const amount = refundWithheld ? 0 : loadedDifference
   const endorsement: Endorsement = {
     id: options.id,
     at: options.now.toISOString(),

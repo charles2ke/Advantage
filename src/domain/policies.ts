@@ -1,7 +1,7 @@
 import { getProduct } from './catalog'
 import { claimsInPeriod } from './claims'
 import { addMonths, daysBetween } from './dates'
-import { amountPaid, closeBilling, createBilling, instalmentFactor } from './payments'
+import { amountPaid, closeBilling, createBilling, INSTALMENTS_PER_YEAR } from './payments'
 import { latestPeriod, policyPeriods, withPeriods } from './periods'
 import { ratePremium, roundCurrency } from './rating'
 import type { PlatformSettings } from './settings'
@@ -158,8 +158,8 @@ export function renewPolicy(
   }
 }
 
-/** The premium for some of the days in a period, on the terms in force on each day. */
-export function premiumBetween(period: PolicyPeriod, from: Date, to: Date): number {
+/** The premium for some days, on the terms in force on each day, optionally including monthly loading. */
+export function premiumBetween(period: PolicyPeriod, from: Date, to: Date, loaded = false): number {
   const start = new Date(period.startDate)
   const termDays = daysBetween(start, new Date(period.endDate))
   if (termDays <= 0) {
@@ -178,7 +178,8 @@ export function premiumBetween(period: PolicyPeriod, from: Date, to: Date): numb
       : termDays
     const days = Math.min(segmentEnd, last) - Math.max(segmentStart, first)
     if (days > 0) {
-      total += (terms.premium.total * days) / termDays
+      const annual = loaded ? terms.premium.monthly * INSTALMENTS_PER_YEAR : terms.premium.total
+      total += (annual * days) / termDays
     }
     segmentStart = segmentEnd
   }
@@ -205,11 +206,17 @@ export function cancellationBalance(policy: Policy, on: Date, claims: Claim[] = 
     const end = new Date(period.endDate)
     const premium = roundCurrency(premiumBetween(period, new Date(period.startDate), end))
     const claimed = claimsInPeriod(policy, period, claims).length > 0
-    const unused = claimed ? 0 : roundCurrency(premiumBetween(period, on, end))
     const earned = roundCurrency(
-      claimed && period.billing
-        ? period.billing.instalments.reduce((total, instalment) => total + instalment.amount, 0)
-        : (premium - unused) * instalmentFactor(period),
+      claimed
+        ? period.billing
+          ? period.billing.instalments.reduce((total, instalment) => total + instalment.amount, 0)
+          : premium
+        : premiumBetween(
+            period,
+            new Date(period.startDate),
+            on,
+            period.billing?.frequency === 'monthly',
+          ),
     )
     // Policies saved before instalments were recorded were paid for when they were bought.
     const paid = period.billing ? amountPaid(period.billing) : premium

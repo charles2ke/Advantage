@@ -412,17 +412,19 @@ settings.
   current premium.
 - **Earlier periods of cover** are kept when a policy is renewed, so a claim can still be made for
   an incident in one of them, against the sum insured and terms of that day. The day a period ends
-  belongs to the next one.
+  belongs to the next one for claims. Proof and the schedule use the exact start and expiry times.
 - **Changes** start the next day. The difference in price is worked out with the same rules as a
   quote, for the days that are left. A cheaper policy brings nothing back once a claim has been made
   in the period. After an early renewal the change applies to both periods.
 - **Payments** — the yearly premium, or the first instalment, is recorded as paid on purchase. An
   instalment counts as missed after 7 days. Missing one does not affect the cover, and only the last
-  four digits of a card or account are kept.
+  four digits of a card or account are kept. Payment summaries use the recorded instalment amounts,
+  which can vary after a change.
 - **Cancellation** ends the cover straight away and refunds the unused days pro rata. Each period
   is settled on its own, so cancelling after an early renewal refunds the new period in full and the
   unused days of the current one. Nothing is refunded for a period in which a claim has been made,
-  unless that claim was declined. Someone who pays monthly may owe a balance for the cover used.
+  unless that claim was declined. Someone who pays monthly may owe a balance for the cover used;
+  that calculation includes the loading for each set of terms in force.
 - **Claims** must be for an incident during the period of cover. All the claims in one period of
   cover share its sum insured, apart from declined claims. The settlement is the amount claimed
   less the excess, and is recorded when the claim is settled.

@@ -33,7 +33,15 @@ export type AppAction =
   | { type: 'quote/discarded'; quoteId: string }
   | { type: 'policy/cancelled'; policyId: string; now: string }
   | { type: 'policy/renewed'; policyId: string; now: string }
-  | { type: 'policy/adjusted'; id: string; policyId: string; change: PolicyAdjustment; now: string }
+  | {
+      type: 'policy/adjusted'
+      id: string
+      policyId: string
+      change: PolicyAdjustment
+      now: string
+      /** The amount agreed from a server preview, to keep the billed amount atomic. */
+      agreedAmount?: number
+    }
   | { type: 'policy/payment-method-set'; policyId: string; method: PaymentMethod }
   | { type: 'payment/made'; policyId: string; instalmentId: string; now: string }
   | { type: 'notifications/dismissed'; ids: string[] }
@@ -145,6 +153,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           settings: state.settings,
           claims: state.claims,
           existingPolicies: countPoliciesInForce(state.policies, now, policy.id),
+          agreedAmount: action.agreedAmount,
         }),
       )
     }

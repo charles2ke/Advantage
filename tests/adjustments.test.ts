@@ -6,8 +6,8 @@ import {
   type PolicyAdjustment,
 } from '../src/domain/adjustments'
 import { createClaim, settlementAmount, validateClaimInput } from '../src/domain/claims'
-import { amountPaid, payInstalment, policyInstalments } from '../src/domain/payments'
-import { policyPeriods } from '../src/domain/periods'
+import { amountPaid, describePaymentPlan, payInstalment, policyInstalments } from '../src/domain/payments'
+import { coverTerms, latestPeriod, policyPeriods } from '../src/domain/periods'
 import { cancellationBalance, cancellationRefund, issuePolicy, renewPolicy } from '../src/domain/policies'
 import { createQuote, ratePremium } from '../src/domain/rating'
 import { defaultSettings } from '../src/domain/settings'
@@ -175,7 +175,13 @@ describe('making a change', () => {
   it('changes the upcoming period as well after an early renewal', () => {
     const december = new Date('2026-12-20T00:00:00.000Z')
     const renewed = renewPolicy(issue(), december)
-    const changed = adjustPolicy(renewed, more, { ...options(), now: december, id: 'e1' })
+    const preview = previewAdjustment(renewed, more, { ...options(), now: december })
+    const changed = adjustPolicy(renewed, more, {
+      ...options(),
+      now: december,
+      id: 'e1',
+      agreedAmount: preview.amount,
+    })
     expect(policyPeriods(changed).map((period) => period.sumInsured)).toEqual([400000, 400000])
     expect(changed.endorsements?.[0].effectiveDate).toBe('2027-01-01T00:00:00.000Z')
     const changeInstalments = policyInstalments(changed).filter((instalment) =>
@@ -193,12 +199,9 @@ describe('making a change', () => {
     const endorsement = changed.endorsements![0]
 
     expect(endorsement.chargedAmount).toBeGreaterThan(endorsement.adjustment)
-    expect(endorsement.chargedAmount).toBe(
-      Math.round(
-        endorsement.adjustment *
-          ((12 * changed.premium.monthly) / changed.premium.total) *
-          100,
-      ) / 100,
+    expect(endorsement.chargedAmount).toBeCloseTo(
+      (changed.premium.monthly - monthly.premium.monthly) * 12 * 183 / 365,
+      2,
     )
   })
 })
@@ -235,5 +238,55 @@ describe('monthly instalments', () => {
       quote.premium.monthly * 12 * (182 / 365) - quote.premium.monthly,
       1,
     )
+  })
+
+  it('charges the difference between loaded annual prices, even when the agreed loading differs', () => {
+    const original = issue('monthly')
+    const policy = { ...original, premium: { ...original.premium, monthly: 100 } }
+    for (const change of [more, { sumInsured: 100000 }]) {
+      const preview = previewAdjustment(policy, change, options())
+      expect(preview.amount).toBeCloseTo(
+        (preview.newPremium.monthly - policy.premium.monthly) * 12 * 183 / 365,
+        2,
+      )
+    }
+  })
+
+  it('uses the premium of each historical segment when calculating earned cover', () => {
+    const original = issue('monthly')
+    const old = { ...original, premium: { ...original.premium, total: 365, monthly: 40 } }
+    const changed = {
+      ...old,
+      premium: { ...old.premium, total: 730, monthly: 90 },
+      endorsements: [{
+        id: 'change', at: now.toISOString(), effectiveDate: '2026-07-02T00:00:00.000Z',
+        changes: [], previousTerms: coverTerms(old), adjustment: 0,
+      }],
+    }
+    const paid = amountPaid(changed.billing!)
+    expect(cancellationBalance(changed, new Date('2026-07-02'))).toBeCloseTo(480 * 182 / 365 - paid, 2)
+    expect(cancellationBalance(changed, new Date('2026-08-01'))).toBeCloseTo(
+      (480 * 182 + 1080 * 30) / 365 - paid,
+      2,
+    )
+  })
+
+  it('does not refund a claimed legacy policy without billing', () => {
+    const policy = issue()
+    const legacy = { ...policy }
+    delete (legacy as Partial<Policy>).billing
+    const claims = [claimOn('2026-03-01', 500, legacy)]
+    expect(cancellationRefund(legacy, now, claims)).toBe(0)
+  })
+
+  it('describes the actual instalment amounts, including uneven adjustments', () => {
+    const monthly = issue('monthly')
+    const changed = adjustPolicy(monthly, more, { ...options(), id: 'e1' })
+    const amounts = changed.billing!.instalments.map((item) => item.amount)
+    expect(describePaymentPlan(latestPeriod(changed))).toBe(
+      `£${Math.min(...amounts).toFixed(2)}–£${Math.max(...amounts).toFixed(2)} per instalment`,
+    )
+    const annual = adjustPolicy(issue(), more, { ...options(), id: 'e2' })
+    expect(describePaymentPlan(latestPeriod(annual))).toContain('plus changes')
   })
 })

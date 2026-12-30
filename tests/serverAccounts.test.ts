@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApiServer, type ApiOptions } from '../server/app'
 import { fileEvidenceStore } from '../server/evidence'
-import type { Mail } from '../server/mail'
+import { webhookMailer, type Mail } from '../server/mail'
 import { fileStore, memoryStore } from '../server/store'
 import { MS_PER_DAY } from '../src/domain/dates'
 
@@ -63,6 +63,7 @@ async function start(options: Partial<ApiOptions> = {}) {
     apiToken: operatorToken,
     now: () => clock,
     loginLimit: { windowMs: 60_000, max: 100 },
+    allowRegistration: true,
     ...options,
     store,
   })
@@ -170,6 +171,37 @@ describe('Customer accounts', () => {
     const saved = (await customer.call('GET', `/policies/${policy.policyNumber}`)).body.policy
     expect([25000, 30000]).toContain(saved.sumInsured)
     expect(saved.endorsements).toHaveLength(1)
+  })
+
+  it('revalidates evidence upload when the session changes while it waits', async () => {
+    const api = await start()
+    const ana = await api.register('ana@example.com')
+    const { policy } = await buy(ana.call)
+    await ana.call('POST', '/claims', claimOn(policy.policyNumber))
+
+    const pending = httpRequest(`${api.base}/api/claims/claim-1/evidence/photo-1`, {
+      method: 'PUT',
+      headers: {
+        Authorization: ['Bearer', ana.token].join(' '),
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': photo.length,
+        Expect: '100-continue',
+      },
+    })
+    const answered = new Promise<number | undefined>((resolve, reject) => {
+      pending.on('error', reject)
+      pending.on('response', (response) => {
+        response.resume()
+        resolve(response.statusCode)
+      })
+    })
+    await new Promise<void>((resolve) => {
+      pending.on('continue', resolve)
+      pending.flushHeaders()
+    })
+    expect((await ana.call('DELETE', '/session')).status).toBe(204)
+    pending.end(photo)
+    expect(await answered).toBe(401)
   })
 
   it('returns a stored file only with its owner’s credentials, and never replaces it', async () => {
@@ -334,9 +366,27 @@ describe('Customer accounts', () => {
   })
 
   it('can stop taking new accounts', async () => {
-    const api = await start({ allowRegistration: false })
+    const api = await start({ allowRegistration: undefined })
     const refused = await api.anyone('POST', '/account', { name: 'Ana', email: 'ana@example.com', password })
     expect(refused.status).toBe(403)
+
+    const enabled = await start({ allowRegistration: true })
+    const accepted = await enabled.anyone('POST', '/account', {
+      name: 'Ana',
+      email: 'ana@example.com',
+      password,
+    })
+    expect(accepted.status).toBe(201)
+  })
+
+  it('only allows HTTP mail webhooks on loopback', () => {
+    for (const url of ['http://localhost:3000/mail', 'http://127.0.0.1:3000/mail', 'http://[::1]:3000/mail']) {
+      expect(() => webhookMailer(url)).not.toThrow()
+    }
+    expect(() => webhookMailer('https://mail.example.com/hook')).not.toThrow()
+    for (const url of ['http://mail.example.com/hook', 'http://127.0.0.1.evil/hook', 'ftp://localhost/hook']) {
+      expect(() => webhookMailer(url)).toThrow()
+    }
   })
 
   it('shares reference numbers and leaves customers alone when a backup is restored', async () => {
@@ -422,6 +472,10 @@ describe('Mid-term changes and payments', () => {
     expect(changed.sumInsured).toBe(30000)
     expect(changed.endorsements).toHaveLength(1)
     expect(changed.endorsements[0]).toMatchObject({ id: 'change-1', adjustment: preview.adjustment })
+    expect(changed.endorsements[0].chargedAmount).toBe(preview.amount)
+    expect(
+      (await call('POST', path, { id: 'change-2', ...change, agreedAmount: preview.amount + 100 })).status,
+    ).toBe(422)
 
     expect((await call('POST', path, { sumInsured: 1 })).status).toBe(422)
     expect((await call('POST', path, { sumInsured: '1' })).status).toBe(422)
@@ -491,6 +545,16 @@ describe('Notifications', () => {
 })
 
 describe('Files on disk', () => {
+  it('only treats an existing evidence destination as a duplicate', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'advantage-'))
+    cleanups.push(() => rm(directory, { recursive: true, force: true }))
+    const evidence = fileEvidenceStore(directory)
+
+    expect(await evidence.add('photo', photo)).toBe(true)
+    expect(await evidence.add('photo', new Uint8Array([9, 9, 9, 9]))).toBe(false)
+    expect([...(await evidence.read('photo'))!]).toEqual([...photo])
+  })
+
   it('keeps accounts and evidence between restarts, readable by the owner only', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'advantage-'))
     cleanups.push(() => rm(directory, { recursive: true, force: true }))

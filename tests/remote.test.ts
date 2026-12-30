@@ -9,6 +9,7 @@ import {
   downloadEvidence,
   fetchState,
   loadSession,
+  previewPolicyAdjustment,
   register,
   RemoteError,
   requestForAction,
@@ -32,6 +33,7 @@ beforeEach(async () => {
     apiToken: 'operator-'.padEnd(48, 'x'),
     store: memoryStore(),
     now: () => new Date(now),
+    allowRegistration: true,
     loginLimit: { windowMs: 60_000, max: 100 },
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -84,6 +86,50 @@ const buy: AppAction[] = [
 ]
 
 describe('connection to an API server', () => {
+  it('previews adjustments on the server and uses the server authority for their agreed amount', async () => {
+    const ana = await register(url, { name: 'Ana', email: 'ana@example.com', password })
+    await send(ana, ...buy)
+    const [{ policyNumber }] = (await fetchState(ana)).policies
+    const preview = await previewPolicyAdjustment(ana, policyNumber, { excess: 1000 })
+    expect(Number.isFinite(preview.amount)).toBe(true)
+
+    const numbered = (id: string) => id === 'p1' ? policyNumber : id
+    await sendAction(
+      ana,
+      requestForAction(
+        {
+          type: 'policy/adjusted',
+          id: 'agreed-change',
+          policyId: 'p1',
+          change: { excess: 1000 },
+          now,
+          agreedAmount: preview.amount,
+        },
+        numbered,
+      )!,
+    )
+    const changed = (await fetchState(ana)).policies[0]
+    expect(changed.excess).toBe(1000)
+    expect(changed.endorsements![0].chargedAmount).toBe(preview.amount)
+
+    await expect(
+      sendAction(
+        ana,
+        requestForAction(
+          {
+            type: 'policy/adjusted',
+            id: 'wrong-agreement',
+            policyId: 'p1',
+            change: { excess: 500 },
+            now,
+            agreedAmount: preview.amount + 123,
+          },
+          numbered,
+        )!,
+      ),
+    ).rejects.toMatchObject({ status: 422 })
+  })
+
   it('carries every change a customer makes, for that customer only', async () => {
     const ana = await register(`${url}/`, { name: 'Ana', email: 'ana@example.com', password })
     const ben = await register(url, { name: 'Ben', email: 'ben@example.com', password })

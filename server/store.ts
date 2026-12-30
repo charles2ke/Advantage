@@ -22,6 +22,7 @@ export interface Customer extends Book {
   passwordHash: string
   createdAt: string
   sessions: Session[]
+  sequences: AppState['sequences']
 }
 
 /**
@@ -40,15 +41,64 @@ export interface StateStore {
   save(state: ServerState): Promise<void>
 }
 
+function referenceNumber(reference: string): number {
+  const match = /(\d+$)/.exec(reference)
+  const value = match ? Number(match[1]) : 0
+  return Number.isSafeInteger(value) ? value : 0
+}
+
+function safeSequence(value: unknown): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
+}
+
+/** Raises the shared counters to the highest reference issued in any loaded book. */
+function reconcileSequences(state: ServerState): ServerState {
+  const books: Array<Pick<AppState, 'quotes' | 'policies' | 'claims' | 'sequences'>> = [
+    state,
+    ...(state.customers ?? []),
+  ]
+  const sequences = {
+    quote: books.reduce(
+      (highest, book) =>
+        Math.max(
+          highest,
+          safeSequence(book.sequences?.quote),
+          ...book.quotes.map((quote) => referenceNumber(quote.reference)),
+        ),
+      0,
+    ),
+    policy: books.reduce(
+      (highest, book) =>
+        Math.max(
+          highest,
+          safeSequence(book.sequences?.policy),
+          ...book.policies.map((policy) => referenceNumber(policy.policyNumber)),
+        ),
+      0,
+    ),
+    claim: books.reduce(
+      (highest, book) =>
+        Math.max(
+          highest,
+          safeSequence(book.sequences?.claim),
+          ...book.claims.map((claim) => referenceNumber(claim.reference)),
+        ),
+      0,
+    ),
+  }
+  return { ...state, sequences }
+}
+
 /** Keeps the state in memory only, for tests and throwaway instances. */
 export function memoryStore(initial: ServerState = emptyState): StateStore & { saved: ServerState } {
   const store = {
-    saved: initial,
+    saved: reconcileSequences(initial),
     async load() {
+      store.saved = reconcileSequences(store.saved)
       return store.saved
     },
     async save(state: ServerState) {
-      store.saved = state
+      store.saved = reconcileSequences(state)
     },
   }
   return store
@@ -80,7 +130,7 @@ function readCustomer(value: unknown): Customer | undefined {
   ) {
     return undefined
   }
-  const { quotes, policies, claims, dismissedNotifications } = coerceState(value)
+  const { quotes, policies, claims, dismissedNotifications, sequences } = coerceState(value)
   const sessions = (Array.isArray(value.sessions) ? value.sessions : []).filter(
     (session): session is Session =>
       isRecord(session) && typeof session.tokenHash === 'string' && typeof session.expiresAt === 'string',
@@ -97,6 +147,7 @@ function readCustomer(value: unknown): Customer | undefined {
     claims,
     dismissedNotifications,
     notified: strings(value.notified),
+    sequences,
   }
 }
 
@@ -109,11 +160,11 @@ export function readServerState(value: Record<string, unknown>): ServerState | u
   if (customers.includes(undefined)) {
     return undefined
   }
-  return {
+  return reconcileSequences({
     ...coerceState(value),
     notified: strings(value.notified),
     customers: customers as Customer[],
-  }
+  })
 }
 
 /**

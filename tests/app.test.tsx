@@ -6,6 +6,7 @@ import { formatCurrency } from '../src/domain/format'
 import type { Applicant, QuoteInput } from '../src/domain/types'
 import { appReducer, type AppAction } from '../src/state/appReducer'
 import { AppProvider } from '../src/state/AppProvider'
+import { EvidenceContext } from '../src/state/EvidenceContext'
 import { createBackup } from '../src/state/backup'
 import {
   emptyState,
@@ -809,5 +810,71 @@ describe('Keeping data safe', () => {
     await user.click(screen.getByRole('link', { name: /policies/i }))
 
     expect(screen.getByText('ADV-AUTO-000001')).toBeInTheDocument()
+  })
+
+  it('keeps claim files and the current data when a backup cannot be saved', async () => {
+    const user = userEvent.setup()
+    const current = seed(buyPolicy('p1', daysAgo(1)), '/admin')
+    const keepOnly = vi.fn(async () => undefined)
+    render(
+      <AppProvider>
+        <EvidenceContext.Provider value={{ save: async () => undefined, read: async () => null, keepOnly }}>
+          <App />
+        </EvidenceContext.Provider>
+      </AppProvider>,
+    )
+    const originalSetItem = Storage.prototype.setItem
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === STORAGE_KEY) throw new DOMException('Full', 'QuotaExceededError')
+      originalSetItem.call(this, key, value)
+    })
+    try {
+      const backupState = {
+        ...emptyState,
+        settings: { ...emptyState.settings, brandName: 'Restored Cover' },
+      }
+      const backup = createBackup(backupState, new Date('2026-03-01T09:30:00.000Z'))
+      await user.upload(
+        screen.getByLabelText(/restore from a backup file/i),
+        new File([backup], 'backup.json', { type: 'application/json' }),
+      )
+      const confirm = await screen.findByRole('group', { name: /confirm restore/i })
+      await user.click(within(confirm).getByRole('button', { name: /restore this backup/i }))
+
+      expect(await screen.findByText(/backup could not be saved/i)).toBeInTheDocument()
+      expect(screen.getByRole('group', { name: /confirm restore/i })).toBeInTheDocument()
+      expect(keepOnly).not.toHaveBeenCalled()
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).policies).toHaveLength(current.policies.length)
+    } finally {
+      setItem.mockRestore()
+    }
+  })
+
+  it('keeps claim files and data when clearing cannot be saved', async () => {
+    const user = userEvent.setup()
+    const current = seed(buyPolicy('p1', daysAgo(1)), '/admin')
+    const keepOnly = vi.fn(async () => undefined)
+    render(
+      <AppProvider>
+        <EvidenceContext.Provider value={{ save: async () => undefined, read: async () => null, keepOnly }}>
+          <App />
+        </EvidenceContext.Provider>
+      </AppProvider>,
+    )
+    const originalSetItem = Storage.prototype.setItem
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === STORAGE_KEY) throw new DOMException('Full', 'QuotaExceededError')
+      originalSetItem.call(this, key, value)
+    })
+    try {
+      await user.click(screen.getByRole('button', { name: 'Clear all data' }))
+      await user.click(screen.getByRole('button', { name: 'Yes, clear all data' }))
+
+      expect(await screen.findByText(/could not be saved as cleared/i)).toBeInTheDocument()
+      expect(keepOnly).not.toHaveBeenCalled()
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).policies).toHaveLength(current.policies.length)
+    } finally {
+      setItem.mockRestore()
+    }
   })
 })

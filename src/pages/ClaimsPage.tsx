@@ -56,6 +56,11 @@ interface AutofillResult {
   errors: string[]
 }
 
+interface PendingEvidence {
+  claimId: string
+  attachments: ClaimAttachment[]
+}
+
 function listOf(items: string[]): string {
   return items.length <= 1
     ? items.join('')
@@ -84,17 +89,18 @@ export function ClaimsPage() {
   const { state, dispatch } = useApp()
   const evidence = useEvidence()
   const { draft: startedDraft, setDraft } = useClaimDraft()
-  /** How many claims are still having their files saved, which leaving the page would lose. */
+  /** Active saves and failed saves still have their original files in memory. */
   const [keeping, setKeeping] = useState(0)
+  const [pendingEvidence, setPendingEvidence] = useState<PendingEvidence[]>([])
 
   useEffect(() => {
-    if (keeping === 0) {
+    if (keeping === 0 && pendingEvidence.length === 0) {
       return
     }
     const warn = (event: BeforeUnloadEvent) => event.preventDefault()
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
-  }, [keeping])
+  }, [keeping, pendingEvidence.length])
   const claimablePolicies = state.policies.filter((policy) => policy.status !== 'cancelled')
 
   /** Answers already given to the assistant. */
@@ -108,8 +114,6 @@ export function ClaimsPage() {
   /** The chosen files by attachment id, kept in memory until the claim is submitted. */
   const files = useRef(new Map<string, File>())
   const [reading, setReading] = useState<string[]>([])
-  /** Files that could not be kept with the claim that was just submitted. */
-  const [notKept, setNotKept] = useState<string[]>([])
   const [autofill, setAutofill] = useState<AutofillResult | null>(null)
   const [errors, setErrors] = useState<string[]>([])
   // Reading files is asynchronous, so the latest form values are kept here for when it finishes.
@@ -214,25 +218,33 @@ export function ClaimsPage() {
 
   function removeAttachment(index: number) {
     stopReading()
+    const removed = attachments[index]
+    if (removed?.id) {
+      files.current.delete(removed.id)
+    }
     setAttachments((current) => current.filter((_, position) => position !== index))
     setAutofill(null)
   }
 
   async function keepFiles(claimId: string, submitted: ClaimAttachment[]) {
-    const failed: string[] = []
+    const failed: ClaimAttachment[] = []
     for (const attachment of submitted) {
       const file = attachment.id ? files.current.get(attachment.id) : undefined
       try {
         if (!file) throw new Error('The file is gone.')
         await evidence.save(claimId, attachment, file)
       } catch {
-        failed.push(attachment.name)
+        failed.push(attachment)
+        continue
       }
       if (attachment.id) {
         files.current.delete(attachment.id)
       }
     }
-    setNotKept(failed)
+    setPendingEvidence((current) => [
+      ...current.filter((pending) => pending.claimId !== claimId),
+      ...(failed.length > 0 ? [{ claimId, attachments: failed }] : []),
+    ])
   }
 
   function submitClaim() {
@@ -248,7 +260,6 @@ export function ClaimsPage() {
     const found = validateClaimInput(input, policy, now, state.claims)
     setErrors(found)
     setSubmittedClaimId(null)
-    setNotKept([])
     if (found.length > 0 || !policy) {
       return
     }
@@ -306,13 +317,26 @@ export function ClaimsPage() {
               </div>
             )}
 
-            {notKept.length > 0 && (
-              <div className="alert alert--error" role="alert">
-                {listOf(notKept)} could not be kept, so only{' '}
-                {notKept.length === 1 ? 'its details are' : 'their details are'} on the claim. Hold on
+            {pendingEvidence.map(({ claimId, attachments: failed }) => (
+              <div className="alert alert--error" role="alert" key={claimId}>
+                {listOf(failed.map(({ name }) => name))} could not be kept, so only{' '}
+                {failed.length === 1 ? 'its details are' : 'their details are'} on the claim. Hold on
                 to the original.
+                <button
+                  type="button"
+                  className="button button--secondary button--small"
+                  disabled={keeping > 0}
+                  onClick={() => {
+                    setKeeping((count) => count + 1)
+                    void keepFiles(claimId, failed).finally(() =>
+                      setKeeping((count) => count - 1),
+                    )
+                  }}
+                >
+                  Retry saving files
+                </button>
               </div>
-            )}
+            ))}
 
             <div className="field">
               <label htmlFor="claimFiles">Photos and documents (optional)</label>

@@ -7,12 +7,15 @@ export interface AppContextValue {
   dispatch: Dispatch<AppAction>
   /** True when the latest changes could not be saved in this browser. */
   saveFailed: boolean
+  /** Persists a replacement before exposing it, returning false if it could not be saved. */
+  replaceAndSave: (state: AppState) => Promise<boolean>
 }
 
 export const AppContext = createContext<AppContextValue>({
   state: emptyState,
   dispatch: () => undefined,
   saveFailed: false,
+  replaceAndSave: async () => false,
 })
 
 export function useApp(): AppContextValue {

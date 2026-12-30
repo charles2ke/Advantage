@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { getProduct } from '../domain/catalog'
 import { formatDate, formatWholeCurrency } from '../domain/format'
-import { periodOn, termsOn } from '../domain/periods'
+import { periodAt, termsOn } from '../domain/periods'
 import { policyStatusOn } from '../domain/policies'
 import { downloadBlob } from '../download'
 import { proofImage, type ProofDetails } from '../proof'
@@ -16,7 +16,7 @@ export function ProofPage({ policyNumber }: { policyNumber: string }) {
   const [error, setError] = useState<string | null>(null)
   const now = new Date()
   const policy = policyByNumber(state, policyNumber)
-  const period = policy && policyStatusOn(policy, now) === 'active' && periodOn(policy, now)
+  const period = policy && policyStatusOn(policy, now) === 'active' && periodAt(policy, now)
   const back = (
     <button type="button" className="button button--ghost" onClick={() => navigate('/policies')}>
       ← Back to your policies

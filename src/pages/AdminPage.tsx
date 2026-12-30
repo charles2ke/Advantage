@@ -15,7 +15,7 @@ import type { Claim, ProductId } from '../domain/types'
 import { useApp } from '../state/AppContext'
 import { backupFileName, createBackup, readBackup, type BackupSummary } from '../state/backup'
 import { useEvidence } from '../state/EvidenceContext'
-import { browserStorage, discardUnreadable, type AppState } from '../state/storage'
+import { browserStorage, discardUnreadable, emptyState, type AppState } from '../state/storage'
 
 /** Browsers keep about 5 MB for each site, so a larger file could never be restored. */
 const MAX_BACKUP_BYTES = 5 * 1024 * 1024
@@ -46,7 +46,7 @@ function fromPercent(value: string): number {
 }
 
 export function AdminPage() {
-  const { state, dispatch } = useApp()
+  const { state, dispatch, replaceAndSave } = useApp()
   const { keepOnly } = useEvidence()
   const [filesLeft, setFilesLeft] = useState(false)
   const [draft, setDraft] = useState<PlatformSettings>(state.settings)
@@ -54,6 +54,8 @@ export function AdminPage() {
   const [saved, setSaved] = useState(false)
   const [confirmingReset, setConfirmingReset] = useState(false)
   const [recoveryClearFailed, setRecoveryClearFailed] = useState(false)
+  const [stateSaveFailed, setStateSaveFailed] = useState(false)
+  const [savingState, setSavingState] = useState(false)
   const [checking, setChecking] = useState<IntegrationId | null>(null)
   const [checks, setChecks] = useState<Record<string, { ok: boolean; message: string }>>({})
   const [restore, setRestore] = useState<RestoreStep | null>(null)
@@ -147,7 +149,9 @@ export function AdminPage() {
     ).catch(() => setFilesLeft(true))
   }
 
-  function clearData() {
+  async function clearData() {
+    setSavingState(true)
+    setStateSaveFailed(false)
     try {
       const storage = browserStorage()
       if (!storage) throw new Error('Storage unavailable')
@@ -156,10 +160,16 @@ export function AdminPage() {
     } catch {
       setRecoveryClearFailed(true)
     }
-    dispatch({ type: 'state/reset' })
+    const cleared = { ...emptyState, settings: state.settings }
+    if (!(await replaceAndSave(cleared))) {
+      setStateSaveFailed(true)
+      setSavingState(false)
+      return
+    }
     dropFiles([])
     setConfirmingReset(false)
     setRestore(null)
+    setSavingState(false)
   }
 
   function downloadBackup() {
@@ -202,8 +212,14 @@ export function AdminPage() {
     )
   }
 
-  function restoreBackup(restored: AppState) {
-    dispatch({ type: 'state/replaced', state: restored })
+  async function restoreBackup(restored: AppState) {
+    setSavingState(true)
+    setStateSaveFailed(false)
+    if (!(await replaceAndSave(restored))) {
+      setStateSaveFailed(true)
+      setSavingState(false)
+      return
+    }
     dropFiles(restored.claims)
     setDraft(restored.settings)
     setErrors([])
@@ -211,6 +227,7 @@ export function AdminPage() {
     setChecks({})
     setConfirmingReset(false)
     setRestore({ step: 'restored' })
+    setSavingState(false)
   }
 
   function cancelRestore() {
@@ -553,13 +570,15 @@ export function AdminPage() {
                     <button
                       type="button"
                       className="button button--danger"
-                      onClick={() => restoreBackup(restore.state)}
+                      disabled={savingState}
+                      onClick={() => void restoreBackup(restore.state)}
                     >
-                      Restore this backup
+                      {savingState ? 'Saving backup…' : 'Restore this backup'}
                     </button>
                     <button
                       type="button"
                       className="button button--secondary"
+                      disabled={savingState}
                       onClick={cancelRestore}
                     >
                       Cancel
@@ -567,6 +586,12 @@ export function AdminPage() {
                   </>
                 }
               >
+                {stateSaveFailed && (
+                  <p className="alert alert--error" role="alert">
+                    The backup could not be saved. Existing records and claim files have not been
+                    changed. Free up browser storage and try again.
+                  </p>
+                )}
                 <p data-testid="backup-summary">
                   <strong>{restore.fileName}</strong>
                   {backupContents(restore.summary)}
@@ -612,6 +637,12 @@ export function AdminPage() {
                 to remove it.
               </div>
             )}
+            {stateSaveFailed && (
+              <div className="alert alert--error" role="alert">
+                The data could not be saved as cleared. Records and claim files have not been
+                changed. Free up browser storage and try again.
+              </div>
+            )}
             <div className="button-row">
               {confirmingReset ? (
                 <>
@@ -619,12 +650,18 @@ export function AdminPage() {
                     This cannot be undone. Unreadable recovery data is also discarded. Download a
                     backup first if you may need the data again.
                   </span>
-                  <button type="button" className="button button--danger" onClick={clearData}>
-                    Yes, clear all data
+                  <button
+                    type="button"
+                    className="button button--danger"
+                    disabled={savingState}
+                    onClick={() => void clearData()}
+                  >
+                    {savingState ? 'Saving…' : 'Yes, clear all data'}
                   </button>
                   <button
                     type="button"
                     className="button button--secondary"
+                    disabled={savingState}
                     onClick={() => setConfirmingReset(false)}
                   >
                     Keep data
