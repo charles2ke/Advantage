@@ -2,13 +2,14 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { greeting, respond, type AssistantReply } from '../domain/assistant'
 import { navigate } from '../router'
 import { useApp } from '../state/AppContext'
-import { setClaimDraft } from '../state/claimDraft'
+import { useClaimDraft } from '../state/claimDraft'
 
 type Turn = { from: 'customer'; text: string } | { from: 'assistant'; reply: AssistantReply }
 
 /** A conversation that answers questions and leads to the right form. It runs in the browser. */
 export function AssistantPage() {
   const { state } = useApp()
+  const { setDraft } = useClaimDraft()
   const [turns, setTurns] = useState<Turn[]>(() => [
     { from: 'assistant', reply: greeting(state.settings.brandName) },
   ])
@@ -29,7 +30,7 @@ export function AssistantPage() {
     }
     const reply = respond(latest.conversation, text, state, new Date())
     if (reply.claim) {
-      setClaimDraft(reply.claim)
+      setDraft(reply.claim)
     }
     setTurns((current) => [...current, { from: 'customer', text }, { from: 'assistant', reply }])
     setMessage('')

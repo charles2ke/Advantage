@@ -311,7 +311,7 @@ ADVANTAGE_API_TOKEN=$(openssl rand -hex 32) npm run start:server
 | `ADVANTAGE_API_TOKEN` | — (required) | Secret of at least 32 characters that clients send in the `Authorization` header as a Bearer token |
 | `ADVANTAGE_DATA_FILE` | `data/advantage.json` | Where the data is kept |
 | `ADVANTAGE_EVIDENCE_DIR` | `data/evidence` | Where claim photos and documents are kept |
-| `ADVANTAGE_REGISTRATION` | on | Set to `off` to stop customers creating accounts |
+| `ADVANTAGE_REGISTRATION` | off | Set to `on` to enable customer sign-up |
 | `ADVANTAGE_MAIL_WEBHOOK` | none | Address each reminder is posted to as JSON (`to`, `subject`, `text`), for an email service to send; no emails without it |
 | `ADVANTAGE_MAIL_TOKEN` | none | Secret sent to that address in the `Authorization` header |
 | `ADVANTAGE_ALLOWED_ORIGINS` | none | Comma separated browser origins allowed to call the API, such as the address of the site |
@@ -319,6 +319,11 @@ ADVANTAGE_API_TOKEN=$(openssl rand -hex 32) npm run start:server
 | `HOST`, `PORT` | `127.0.0.1`, `8787` | Address to listen on |
 
 The API serves plain HTTP; put it behind a reverse proxy that terminates TLS before exposing it.
+
+Customer registration is disabled by default in every deployment. Each new account requires password
+hashing and permanently increases the server's stored customer data, so unrestricted sign-up can consume
+CPU and disk. Set `ADVANTAGE_REGISTRATION=on` only when sign-up is intended and resource limits and
+monitoring are in place.
 
 **Token** is *any* for a customer or the operator, and *operator* for the API token only.
 

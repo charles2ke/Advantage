@@ -760,7 +760,17 @@ export async function createApi(options: ApiOptions) {
         const on = now()
         const next = await dispatch(
           caller,
-          { type: 'policy/adjusted', id, policyId, change, now: on.toISOString() },
+          (current) => {
+            const policy = current.policies.find((candidate) => candidate.id === policyId)
+            const reused = policy &&
+              [...(policy.previousPeriods ?? []), policy].some((period) =>
+                period.endorsements?.some((endorsement) => endorsement.id === id),
+              )
+            if (reused) {
+              throw new HttpError(409, ['There is already a change with this id.'])
+            }
+            return { type: 'policy/adjusted', id, policyId, change, now: on.toISOString() }
+          },
           ({ policies, claims, settings }) => {
             const policy = policies.find((candidate) => candidate.id === policyId)
             throw new HttpError(422, validateAdjustment(policy, change, on, claims, settings))
@@ -835,6 +845,13 @@ export async function createApi(options: ApiOptions) {
         const next = await dispatch(
           caller,
           (book) => {
+            const declared = book.claims
+              .flatMap((claim) => claim.attachments ?? [])
+              .reduce((total, attachment) => total + (attachment.id ? attachment.size : 0), 0)
+            const submitted = input.attachments?.reduce((total, attachment) => total + attachment.size, 0) ?? 0
+            if (declared + submitted > MAX_EVIDENCE_BYTES) {
+              throw new HttpError(413, ['There is no room for more photos or documents.'])
+            }
             id = recordId(chosen, book.claims)
             return { type: 'claim/created', id, input, now: on.toISOString() }
           },
@@ -884,20 +901,22 @@ export async function createApi(options: ApiOptions) {
       pattern: /^\/api\/claims\/([^/]+)\/evidence\/([^/]+)$/,
       handle: async ({ params, file, caller }) => {
         const { attachment, key } = findAttachment(caller, params)
-        const kept = bookState(caller.customerId).claims
-          .flatMap((claim) => claim.attachments ?? [])
-          .reduce((total, item) => total + (item.id ? item.size : 0), 0)
-        if (kept > MAX_EVIDENCE_BYTES) {
-          throw new HttpError(413, ['There is no room for more photos or documents.'])
-        }
         const bytes = await file()
         if (bytes.length !== attachment.size) {
           unprocessable([`${attachment.name} is not the size the claim says it is.`])
         }
-        // Evidence cannot be swapped for something else once it has been handed in.
-        if (!(await evidence.add(key, bytes))) {
-          throw new HttpError(409, [`${attachment.name} has already been stored.`])
-        }
+        await exclusive(async () => {
+          const kept = bookState(caller.customerId).claims
+            .flatMap((claim) => claim.attachments ?? [])
+            .reduce((total, item) => total + (item.id ? item.size : 0), 0)
+          if (kept > MAX_EVIDENCE_BYTES) {
+            throw new HttpError(413, ['There is no room for more photos or documents.'])
+          }
+          // Evidence cannot be swapped for something else once it has been handed in.
+          if (!(await evidence.add(key, bytes))) {
+            throw new HttpError(409, [`${attachment.name} has already been stored.`])
+          }
+        })
         return { status: 204 }
       },
     },
@@ -1063,15 +1082,26 @@ export async function createApi(options: ApiOptions) {
           throw new HttpError(403, ['The current password is not right.'])
         }
         const passwordHash = await hashPassword(parsed.value.password)
-        await exclusive(() =>
-          commit(
+        await exclusive(async () => {
+          const live = customers().find((item) => item.id === customer.id)
+          if (!live || live.passwordHash !== customer.passwordHash) {
+            throw new HttpError(409, ['The password changed. Try again with the latest account.'])
+          }
+          const on = now().toISOString()
+          if (
+            !caller.session ||
+            !live.sessions.some((session) => session.tokenHash === caller.session && session.expiresAt > on)
+          ) {
+            throw new HttpError(401, ['That session has changed. Sign in again.'])
+          }
+          await commit(
             withCustomer(customer.id, (item) => ({
               ...item,
               passwordHash,
               sessions: item.sessions.filter((session) => session.tokenHash === caller.session),
             })),
-          ),
-        )
+          )
+        })
         return { status: 204 }
       },
     },
@@ -1163,6 +1193,7 @@ export async function createApi(options: ApiOptions) {
               type: 'state/replaced',
               state: {
                 ...restored,
+                settings: caller.customerId === null ? restored.settings : book.settings,
                 sequences: {
                   quote: Math.max(quote, book.sequences.quote),
                   policy: Math.max(policy, book.sequences.policy),

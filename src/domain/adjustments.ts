@@ -2,7 +2,7 @@ import { getProduct } from './catalog'
 import { claimsInPeriod } from './claims'
 import { daysBetween, MS_PER_DAY, startOfDay } from './dates'
 import { formatDate, formatWholeCurrency } from './format'
-import { adjustBilling, instalmentFactor } from './payments'
+import { adjustBilling, createBilling, instalmentFactor } from './payments'
 import { coverTerms, policyPeriods, withPeriods } from './periods'
 import { policyStatusOn } from './policies'
 import { ratePremium, roundCurrency, validateAdditionalPeople } from './rating'
@@ -288,7 +288,27 @@ function adjustPeriod(
     changes: describeChanges(policy, currentTerms(period), after),
     previousTerms: coverTerms(period),
     adjustment,
+    chargedAmount: amount,
   }
+  const billing =
+    period.billing ??
+    (() => {
+      const endorsements = period.endorsements ?? []
+      const originalPremium = endorsements[0]?.previousTerms.premium ?? period.premium
+      const paidPremium = roundCurrency(
+        originalPremium.total +
+          endorsements.reduce(
+            (total, previous) => total + (previous.chargedAmount ?? previous.adjustment),
+            0,
+          ),
+      )
+      return createBilling({
+        premium: { ...originalPremium, total: paidPremium },
+        frequency: 'annual',
+        startDate: start,
+        paidAt: start,
+      })
+    })()
   return {
     period,
     endorsement,
@@ -297,15 +317,11 @@ function adjustPeriod(
     adjusted: {
       ...changed,
       endorsements: [...(period.endorsements ?? []), endorsement],
-      ...(period.billing
-        ? {
-            billing: adjustBilling(period.billing, amount, {
-              id: options.id,
-              now: options.now,
-              effectiveDate,
-            }),
-          }
-        : {}),
+      billing: adjustBilling(billing, amount, {
+        id: `${period.startDate.slice(0, 10)}-${options.id}`,
+        now: options.now,
+        effectiveDate,
+      }),
     },
   }
 }

@@ -27,7 +27,7 @@ import type { Claim, ClaimAttachment, ClaimStatus, Policy } from '../domain/type
 import { createTextRecogniser } from '../integrations/ocr'
 import { navigate } from '../router'
 import { newId, useApp } from '../state/AppContext'
-import { claimDraft, setClaimDraft } from '../state/claimDraft'
+import { useClaimDraft } from '../state/claimDraft'
 import { useEvidence } from '../state/EvidenceContext'
 import { useRemote } from '../state/RemoteContext'
 import { policyByNumber } from '../state/selectors'
@@ -83,6 +83,7 @@ function coverHint(policy: Policy, claims: Claim[], incidentDate: string): strin
 export function ClaimsPage() {
   const { state, dispatch } = useApp()
   const evidence = useEvidence()
+  const { draft: startedDraft, setDraft } = useClaimDraft()
   /** How many claims are still having their files saved, which leaving the page would lose. */
   const [keeping, setKeeping] = useState(0)
 
@@ -97,8 +98,8 @@ export function ClaimsPage() {
   const claimablePolicies = state.policies.filter((policy) => policy.status !== 'cancelled')
 
   /** Answers already given to the assistant. */
-  const [started] = useState(claimDraft)
-  useEffect(() => () => setClaimDraft(null), [])
+  const [started] = useState(startedDraft)
+  useEffect(() => () => setDraft(null), [setDraft])
   const [policyNumber, setPolicyNumber] = useState(started?.policyNumber ?? '')
   const [incidentDate, setIncidentDate] = useState(started?.incidentDate ?? '')
   const [description, setDescription] = useState(started?.description ?? '')

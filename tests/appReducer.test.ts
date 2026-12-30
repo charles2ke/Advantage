@@ -316,6 +316,41 @@ describe('persistence', () => {
     expect(loadState(storage)).toEqual(state)
   })
 
+  it('accepts legacy endorsements without charged amounts and rejects malformed ones', () => {
+    const state = run([
+      ...issued,
+      {
+        type: 'policy/adjusted',
+        id: 'e1',
+        policyId: 'p1',
+        change: { excess: 150 },
+        now: '2026-02-01T00:00:00.000Z',
+      },
+    ])
+    const stored = state.policies[0]
+    const legacyEndorsement = { ...stored.endorsements![0] }
+    delete legacyEndorsement.chargedAmount
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ ...state, policies: [{ ...stored, endorsements: [legacyEndorsement] }] }),
+    )
+    expect(loadState(localStorage).policies).toHaveLength(1)
+
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        ...state,
+        policies: [
+          {
+            ...stored,
+            endorsements: [{ ...stored.endorsements![0], chargedAmount: 'not an amount' }],
+          },
+        ],
+      }),
+    )
+    expect(loadState(localStorage).policies).toHaveLength(0)
+  })
+
   it('keeps the attachments on a claim and drops claims with invalid ones', () => {
     const attachments = [{ name: 'receipt.pdf', type: 'application/pdf', size: 5120 }]
     const withClaim = run([

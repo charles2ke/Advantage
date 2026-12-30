@@ -6,7 +6,7 @@ import {
   type PolicyAdjustment,
 } from '../src/domain/adjustments'
 import { createClaim, settlementAmount, validateClaimInput } from '../src/domain/claims'
-import { amountPaid, policyInstalments } from '../src/domain/payments'
+import { amountPaid, payInstalment, policyInstalments } from '../src/domain/payments'
 import { policyPeriods } from '../src/domain/periods'
 import { cancellationBalance, cancellationRefund, issuePolicy, renewPolicy } from '../src/domain/policies'
 import { createQuote, ratePremium } from '../src/domain/rating'
@@ -38,6 +38,22 @@ const options = (claims: Claim[] = []) => ({
   settings: defaultSettings,
   claims,
   existingPolicies: 0,
+})
+
+it('keeps the agreed monthly liability when a claim withholds a reduction', () => {
+  const policy = issue('monthly')
+  const claims = [claimOn('2026-03-01', 500, policy)]
+  const changed = adjustPolicy(policy, { sumInsured: 100000 }, { ...options(claims), id: 'e1' })
+  const scheduled = changed.billing!.instalments.reduce(
+    (total, instalment) => total + instalment.amount,
+    0,
+  )
+
+  expect(changed.endorsements![0].adjustment).toBe(0)
+  expect(cancellationBalance(changed, new Date('2026-07-02T00:00:00.000Z'), claims)).toBeCloseTo(
+    scheduled - amountPaid(changed.billing!),
+    2,
+  )
 })
 const check = (policy: Policy, change: PolicyAdjustment, claims: Claim[] = []) =>
   validateAdjustment(policy, change, now, claims, defaultSettings)
@@ -136,12 +152,54 @@ describe('making a change', () => {
     expect(paid.adjustment).toBeGreaterThan(0)
   })
 
+  it('creates a paid annual ledger for older policies without billing', () => {
+    const first = adjustPolicy(issue(), more, { ...options(), id: 'e1' })
+    const legacy = { ...first }
+    delete (legacy as Partial<Policy>).billing
+    const next = adjustPolicy(legacy, { excess: 150 }, { ...options(), id: 'e2' })
+    const billing = next.billing!
+    const historicalEndorsement = first.endorsements![0]
+
+    expect(billing.frequency).toBe('annual')
+    expect(billing.instalments[0]).toMatchObject({
+      amount: quote.premium.total + historicalEndorsement.chargedAmount!,
+      paidAt: start.toISOString(),
+    })
+    const previous = ratePremium({ ...input, ...more }, start, defaultSettings)
+    const rerated = ratePremium({ ...input, ...more, excess: 150 }, start, defaultSettings)
+    const adjustment = Math.round(((rerated.total - previous.total) * 183 * 100) / 365) / 100
+    expect(billing.instalments.find((instalment) => instalment.id === 'change-2026-01-01-e2'))
+      .toMatchObject({ amount: adjustment })
+  })
+
   it('changes the upcoming period as well after an early renewal', () => {
     const december = new Date('2026-12-20T00:00:00.000Z')
     const renewed = renewPolicy(issue(), december)
     const changed = adjustPolicy(renewed, more, { ...options(), now: december, id: 'e1' })
     expect(policyPeriods(changed).map((period) => period.sumInsured)).toEqual([400000, 400000])
     expect(changed.endorsements?.[0].effectiveDate).toBe('2027-01-01T00:00:00.000Z')
+    const changeInstalments = policyInstalments(changed).filter((instalment) =>
+      instalment.id.startsWith('change-'),
+    )
+    expect(new Set(changeInstalments.map((instalment) => instalment.id)).size).toBe(2)
+    const paidOnce = payInstalment(changed, changeInstalments[0].id, december)
+    const paidTwice = payInstalment(paidOnce, changeInstalments[1].id, december)
+    expect(policyInstalments(paidTwice).filter((instalment) => instalment.id.startsWith('change-')).map((item) => Boolean(item.paidAt))).toEqual([true, true])
+  })
+
+  it('records the monthly-loaded amount separately from the pro rata adjustment', () => {
+    const monthly = issue('monthly')
+    const changed = adjustPolicy(monthly, more, { ...options(), id: 'e1' })
+    const endorsement = changed.endorsements![0]
+
+    expect(endorsement.chargedAmount).toBeGreaterThan(endorsement.adjustment)
+    expect(endorsement.chargedAmount).toBe(
+      Math.round(
+        endorsement.adjustment *
+          ((12 * changed.premium.monthly) / changed.premium.total) *
+          100,
+      ) / 100,
+    )
   })
 })
 

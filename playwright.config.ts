@@ -42,6 +42,7 @@ export default defineConfig({
       env: {
         PORT: '8788',
         ADVANTAGE_API_TOKEN: randomBytes(32).toString('hex'),
+        ADVANTAGE_REGISTRATION: 'on',
         ADVANTAGE_ALLOWED_ORIGINS: 'http://127.0.0.1:4173',
         ADVANTAGE_DATA_FILE: join(serverData, 'advantage.json'),
         ADVANTAGE_EVIDENCE_DIR: join(serverData, 'evidence'),

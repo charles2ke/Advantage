@@ -12,7 +12,7 @@ const REMINDER_INTERVAL_MS = 15 * 60_000
  * - ADVANTAGE_API_TOKEN       required, at least 32 characters
  * - ADVANTAGE_DATA_FILE       where the data is kept (default data/advantage.json)
  * - ADVANTAGE_EVIDENCE_DIR    where claim photos and documents are kept (default data/evidence)
- * - ADVANTAGE_REGISTRATION    set to off to stop customers creating accounts
+ * - ADVANTAGE_REGISTRATION    set to on to enable customer sign-up
  * - ADVANTAGE_MAIL_WEBHOOK    address each reminder email is posted to as JSON; no emails without it
  * - ADVANTAGE_MAIL_TOKEN      secret sent to that address in the Authorization header
  * - ADVANTAGE_ALLOWED_ORIGINS comma separated browser origins allowed to call the API
@@ -33,12 +33,11 @@ async function main(): Promise<void> {
   const webhook = process.env.ADVANTAGE_MAIL_WEBHOOK
   const host = process.env.HOST ?? '127.0.0.1'
   const port = Number(process.env.PORT ?? 8787)
-
   const { server, settled, sendReminders } = await createApiServer({
     store: fileStore(dataFile),
     evidence: fileEvidenceStore(evidenceDirectory),
     mailer: webhook ? webhookMailer(webhook, process.env.ADVANTAGE_MAIL_TOKEN) : undefined,
-    allowRegistration: process.env.ADVANTAGE_REGISTRATION !== 'off',
+    allowRegistration: process.env.ADVANTAGE_REGISTRATION === 'on',
     apiToken,
     allowedOrigins: (process.env.ADVANTAGE_ALLOWED_ORIGINS ?? '')
       .split(',')

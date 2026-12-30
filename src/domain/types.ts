@@ -150,6 +150,8 @@ export interface Endorsement {
   previousTerms: CoverTerms
   /** Pro rata premium for the rest of the period: positive to pay, negative to return. */
   adjustment: number
+  /** Amount charged or refunded, including any monthly instalment loading. */
+  chargedAmount?: number
 }
 
 export type PaymentFrequency = 'annual' | 'monthly'

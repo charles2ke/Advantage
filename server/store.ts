@@ -102,6 +102,9 @@ function readCustomer(value: unknown): Customer | undefined {
 
 /** Reads saved data, or returns undefined when a customer in it cannot be read. */
 export function readServerState(value: Record<string, unknown>): ServerState | undefined {
+  if (value.customers !== undefined && !Array.isArray(value.customers)) {
+    return undefined
+  }
   const customers = (Array.isArray(value.customers) ? value.customers : []).map(readCustomer)
   if (customers.includes(undefined)) {
     return undefined

@@ -13,6 +13,7 @@ import {
   saveEvidence,
 } from './evidence'
 import { EvidenceContext, type EvidenceContextValue } from './EvidenceContext'
+import { ClaimDraftScopeProvider } from './ClaimDraftScopeProvider'
 import {
   browserStorage,
   emptyState,
@@ -458,7 +459,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
   return (
     <AccountContext.Provider value={accountValue}>
       <AppContext.Provider value={value}>
-        <EvidenceContext.Provider value={evidenceValue}>{children}</EvidenceContext.Provider>
+        <EvidenceContext.Provider value={evidenceValue}>
+          <ClaimDraftScopeProvider
+            scope={
+              account
+                ? `local:${status}:${account.createdAt}:${account.password.salt}`
+                : 'local:open'
+            }
+          >
+            {children}
+          </ClaimDraftScopeProvider>
+        </EvidenceContext.Provider>
       </AppContext.Provider>
     </AccountContext.Provider>
   )

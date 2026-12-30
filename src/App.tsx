@@ -16,6 +16,7 @@ import { QuotePage } from './pages/QuotePage'
 import { UnlockPage } from './pages/UnlockPage'
 import { useAccount } from './state/AccountContext'
 import { useApp } from './state/AppContext'
+import { useClaimDraft } from './state/claimDraft'
 import { useRemote } from './state/RemoteContext'
 import { activeNotifications } from './state/selectors'
 import { useTheme } from './theme'
@@ -59,6 +60,7 @@ export function App() {
   const { state, saveFailed } = useApp()
   const { status } = useAccount()
   const { session, problem, dismissProblem } = useRemote()
+  const { scope: claimScope } = useClaimDraft()
   const locked = status === 'locked' && !session
   const alertCount = activeNotifications(state, new Date()).length
   const { theme, toggleTheme } = useTheme()
@@ -107,7 +109,7 @@ export function App() {
       }
       break
     case 'claims':
-      page = <ClaimsPage />
+      page = <ClaimsPage key={claimScope} />
       break
     case 'admin':
       page = session ? (
@@ -132,7 +134,7 @@ export function App() {
       page = <ComparePage />
       break
     case 'assistant':
-      page = <AssistantPage />
+      page = <AssistantPage key={claimScope} />
       break
     case 'account':
       page = <AccountPage />

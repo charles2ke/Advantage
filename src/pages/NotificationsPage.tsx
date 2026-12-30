@@ -24,9 +24,12 @@ export function NotificationsPage() {
             <button
               type="button"
               className="button button--ghost"
-              onClick={() =>
-                dispatch({ type: 'notifications/dismissed', ids: notifications.map(({ id }) => id) })
-              }
+              onClick={() => {
+                const ids = notifications.map(({ id }) => id)
+                for (let index = 0; index < ids.length; index += 100) {
+                  dispatch({ type: 'notifications/dismissed', ids: ids.slice(index, index + 100) })
+                }
+              }}
             >
               Dismiss all
             </button>

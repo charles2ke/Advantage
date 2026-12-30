@@ -26,7 +26,8 @@ export function AdditionalPeopleFields({
         You can add up to {rules.max} {rules.label}
         {rules.max === 1 ? '' : 's'}
         {rules.minAge > 0 ? ` aged ${rules.minAge} or over` : ''}.
-        {rules.loading === 0 && ' This does not change the price.'}
+        {rules.loading === 0 &&
+          ' There is no separate per-person loading, though the price may still change based on ages and other details.'}
       </p>
       {people.map((person, index) => {
         const name = `${rules.label} ${index + 1}`

@@ -269,7 +269,8 @@ function isEndorsement(value: unknown): value is Endorsement {
         isRecord(change) && isString(change.label) && isString(change.from) && isString(change.to),
     ) &&
     isCoverTerms(value.previousTerms) &&
-    isFiniteNumber(value.adjustment)
+    isFiniteNumber(value.adjustment) &&
+    isOptional(value.chargedAmount, isFiniteNumber)
   )
 }
 

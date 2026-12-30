@@ -1,12 +1,18 @@
+import { createContext, useContext } from 'react'
 import type { ClaimDraft } from '../domain/assistant'
 
-/** A claim the assistant has collected, held in memory until the claim form picks it up. */
-let draft: ClaimDraft | null = null
-
-export function setClaimDraft(next: ClaimDraft | null): void {
-  draft = next
+export interface ClaimDraftContextValue {
+  scope: string
+  draft: ClaimDraft | null
+  setDraft: (next: ClaimDraft | null) => void
 }
 
-export function claimDraft(): ClaimDraft | null {
-  return draft
+export const ClaimDraftContext = createContext<ClaimDraftContextValue>({
+  scope: '',
+  draft: null,
+  setDraft: () => undefined,
+})
+
+export function useClaimDraft(): ClaimDraftContextValue {
+  return useContext(ClaimDraftContext)
 }

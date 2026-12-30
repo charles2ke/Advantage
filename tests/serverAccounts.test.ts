@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { request as httpRequest } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -155,6 +156,22 @@ describe('Customer accounts', () => {
     expect((await ana.call('GET', `/policies/${number}`)).body.policy.status).toBe('active')
   })
 
+  it('rejects a reused endorsement id against the latest serialized policy state', async () => {
+    const api = await start()
+    const customer = await api.register('ana@example.com')
+    const { policy } = await buy(customer.call)
+    const path = `/policies/${policy.policyNumber}/adjustments`
+
+    const results = await Promise.all([
+      customer.call('POST', path, { id: 'same-change', sumInsured: 25000 }),
+      customer.call('POST', path, { id: 'same-change', sumInsured: 30000 }),
+    ])
+    expect(results.map((result) => result.status).sort()).toEqual([200, 409])
+    const saved = (await customer.call('GET', `/policies/${policy.policyNumber}`)).body.policy
+    expect([25000, 30000]).toContain(saved.sumInsured)
+    expect(saved.endorsements).toHaveLength(1)
+  })
+
   it('returns a stored file only with its owner’s credentials, and never replaces it', async () => {
     const api = await start()
     const ana = await api.register('ana@example.com')
@@ -228,6 +245,45 @@ describe('Customer accounts', () => {
     expect((await second('GET', '/state')).status).toBe(401)
   })
 
+  it.each([
+    { meanwhile: 'the operator resets the password', status: 409, current: 'given by the operator' },
+    { meanwhile: 'the session signs out', status: 401, current: password },
+  ])('refuses a password change under way when $meanwhile', async ({ status, current }) => {
+    const api = await start()
+    const ana = await api.register('ana@example.com')
+    const change = JSON.stringify({ currentPassword: password, password: 'a stale new password' })
+    const pending = httpRequest(`${api.base}/api/account/password`, {
+      method: 'PUT',
+      headers: {
+        Authorization: ['Bearer', ana.token].join(' '),
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(change),
+        Expect: '100-continue',
+      },
+    })
+    const answered = new Promise<number | undefined>((resolve, reject) => {
+      pending.on('error', reject)
+      pending.on('response', (response) => {
+        response.resume()
+        resolve(response.statusCode)
+      })
+    })
+    await new Promise<void>((resolve) => {
+      pending.on('continue', resolve)
+      pending.flushHeaders()
+    })
+    const meanwhile =
+      current === password
+        ? await ana.call('DELETE', '/session')
+        : await api.operator('PUT', `/customers/${ana.id}/password`, { password: current })
+    expect(meanwhile.status).toBe(204)
+    pending.end(change)
+    expect(await answered).toBe(status)
+    expect(
+      (await api.anyone('POST', '/session', { email: 'ana@example.com', password: current })).status,
+    ).toBe(201)
+  })
+
   it('ends sessions after twelve hours', async () => {
     const api = await start()
     const { call } = await api.register('ana@example.com')
@@ -296,6 +352,54 @@ describe('Customer accounts', () => {
     expect((await buy(api.operator)).policy.policyNumber).toBe('ADV-AUTO-000003')
     const mine = (await api.operator('GET', `/backup?customer=${ana.id}`)).body
     expect((await api.operator('POST', '/backup', mine)).status).toBe(409)
+  })
+
+  it('preserves current settings when restoring a customer backup', async () => {
+    const api = await start()
+    const ana = await api.register('ana@example.com')
+    const before = await api.operator('PUT', '/settings', {
+      ...((await api.operator('GET', '/settings')).body.settings),
+      brandName: 'Customer backup brand',
+    })
+    expect(before.status).toBe(200)
+    const mine = (await api.operator('GET', `/backup?customer=${ana.id}`)).body
+
+    expect((await api.operator('PUT', '/settings', {
+      ...((await api.operator('GET', '/settings')).body.settings),
+      brandName: 'Shared current brand',
+    })).status).toBe(200)
+    expect((await api.operator('POST', `/backup?customer=${ana.id}`, mine)).status).toBe(200)
+    expect((await ana.call('GET', '/state')).body.state.settings.brandName).toBe('Shared current brand')
+  })
+
+  it('reserves claim attachment quota when a claim is created', async () => {
+    const api = await start()
+    const ana = await api.register('ana@example.com')
+    const policy = (await buy(ana.call)).policy
+    const batch = (start: number) => Array.from({ length: 10 }, (_, index) => {
+      const id = index + start
+      return {
+      id: `file-${id}`,
+      name: `file-${id}.jpg`,
+      type: 'image/jpeg',
+      size: 10 * 1024 * 1024,
+      }
+    })
+    for (const [claimId, start] of [['claim-a', 0], ['claim-b', 10]]) {
+      const input = claimOn(policy.policyNumber)
+      input.id = claimId
+      input.attachments = batch(start)
+      expect((await ana.call('POST', '/claims', input)).status).toBe(201)
+    }
+    const third = claimOn(policy.policyNumber)
+    third.id = 'claim-c'
+    third.attachments = [{
+      id: 'file-20',
+      name: 'file-20.jpg',
+      type: 'image/jpeg',
+      size: 10 * 1024 * 1024,
+    }]
+    expect((await ana.call('POST', '/claims', third)).status).toBe(413)
   })
 })
 
@@ -414,5 +518,15 @@ describe('Files on disk', () => {
     delete damaged.customers[0].passwordHash
     await writeFile(path, JSON.stringify(damaged))
     await expect(fileStore(path).load()).rejects.toThrow(/cannot be read/)
+
+    const wrongCustomers = JSON.parse(await readFile(path, 'utf8'))
+    wrongCustomers.customers = {}
+    await writeFile(path, JSON.stringify(wrongCustomers))
+    await expect(fileStore(path).load()).rejects.toThrow(/cannot be read/)
+
+    const omittedCustomers = JSON.parse(await readFile(path, 'utf8'))
+    delete omittedCustomers.customers
+    await writeFile(path, JSON.stringify(omittedCustomers))
+    expect((await fileStore(path).load()).customers).toEqual([])
   })
 })

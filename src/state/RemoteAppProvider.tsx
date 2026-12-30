@@ -4,6 +4,7 @@ import { setFormatLocale } from '../domain/format'
 import { AppContext, type AppContextValue } from './AppContext'
 import { appReducer, type AppAction } from './appReducer'
 import { EvidenceContext, type EvidenceContextValue } from './EvidenceContext'
+import { ClaimDraftScopeProvider } from './ClaimDraftScopeProvider'
 import {
   downloadEvidence,
   fetchState,
@@ -195,7 +196,11 @@ export function RemoteAppProvider({
 
   return (
     <AppContext.Provider value={appValue}>
-      <EvidenceContext.Provider value={evidenceValue}>{children}</EvidenceContext.Provider>
+      <EvidenceContext.Provider value={evidenceValue}>
+        <ClaimDraftScopeProvider scope={`remote:${session.url}:${session.token}`}>
+          {children}
+        </ClaimDraftScopeProvider>
+      </EvidenceContext.Provider>
     </AppContext.Provider>
   )
 }

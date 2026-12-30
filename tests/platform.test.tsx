@@ -1,14 +1,20 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../src/App'
 import { MS_PER_DAY } from '../src/domain/dates'
+import { formatCurrency } from '../src/domain/format'
 import { setFormatLocale } from '../src/domain/format'
 import type { PaymentFrequency, QuoteInput } from '../src/domain/types'
 import { appReducer, type AppAction } from '../src/state/appReducer'
 import { AppProvider } from '../src/state/AppProvider'
+import { AppContext } from '../src/state/AppContext'
+import { ClaimDraftScopeProvider } from '../src/state/ClaimDraftScopeProvider'
 import { EvidenceContext } from '../src/state/EvidenceContext'
 import { emptyState, loadState, saveState } from '../src/state/storage'
+import { AdditionalPeopleFields } from '../src/components/AdditionalPeopleFields'
+import { getProduct } from '../src/domain/catalog'
+import { NotificationsPage } from '../src/pages/NotificationsPage'
 
 const today = new Date().toISOString().slice(0, 10)
 
@@ -90,7 +96,7 @@ describe('payments', () => {
 describe('changing a policy', () => {
   it('shows the price first, and records the change on the schedule once confirmed', async () => {
     const user = userEvent.setup()
-    open(buy(daysAgo(30)), `/policies/${number}/change`)
+    open(buy(daysAgo(30), 'monthly'), `/policies/${number}/change`)
 
     await user.click(screen.getByRole('button', { name: /Adjust how much/ }))
     await user.click(screen.getByRole('button', { name: 'See what this costs' }))
@@ -106,6 +112,13 @@ describe('changing a policy', () => {
     expect(loadState(localStorage).policies[0].sumInsured).toBe(30000)
     await user.click(screen.getByRole('button', { name: 'See the updated schedule' }))
     expect(screen.getByText(/£20,000 → £30,000/)).toBeInTheDocument()
+    const endorsement = loadState(localStorage).policies[0].endorsements![0]
+    expect(endorsement.chargedAmount).toBeGreaterThan(endorsement.adjustment)
+    expect(
+      within(
+        screen.getByRole('heading', { name: 'Changes made during the policy' }).closest('section')!,
+      ).getByText(formatCurrency(endorsement.chargedAmount!)),
+    ).toBeInTheDocument()
   })
 
   it('adds a named driver', async () => {
@@ -151,6 +164,22 @@ describe('periods of cover', () => {
 })
 
 describe('claim files', () => {
+  it('clears claim form data when the account scope changes', async () => {
+    const state = buy(daysAgo(10)).reduce(appReducer, emptyState)
+    window.location.hash = '/claims'
+    const content = (scope: string) => (
+      <AppContext.Provider value={{ state, dispatch: () => undefined, saveFailed: false }}>
+        <ClaimDraftScopeProvider scope={scope}>
+          <App />
+        </ClaimDraftScopeProvider>
+      </AppContext.Provider>
+    )
+    const view = render(content('account-a'))
+    await userEvent.setup().type(screen.getByLabelText('What happened?'), 'Private incident')
+    view.rerender(content('account-b'))
+    expect(screen.getByLabelText('What happened?')).toHaveValue('')
+  })
+
   it('reports the claim as submitted only once its files are kept', async () => {
     const user = userEvent.setup()
     saveState(buy(daysAgo(10)).reduce(appReducer, emptyState))
@@ -203,6 +232,21 @@ describe('alerts', () => {
       </AppProvider>,
     )
     expect(screen.getByText(/You are up to date/)).toBeInTheDocument()
+  })
+
+  it('batches dismiss-all dispatches within the server id limit', async () => {
+    const actions = Array.from({ length: 205 }, (_, index) => quote(`q${index}`, daysAgo(28)))
+    const state = actions.reduce(appReducer, emptyState)
+    const dispatch = vi.fn()
+    render(
+      <AppContext.Provider value={{ state, dispatch, saveFailed: false }}>
+        <NotificationsPage />
+      </AppContext.Provider>,
+    )
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Dismiss all' }))
+    const batches = dispatch.mock.calls.map(([action]) => action.ids as string[])
+    expect(batches.map((batch) => batch.length)).toEqual([100, 100, 5])
+    expect(new Set(batches.flat()).size).toBe(205)
   })
 })
 
@@ -265,6 +309,15 @@ describe('assistant', () => {
 })
 
 describe('quotes', () => {
+  it('describes zero loading without promising that added people cannot change price', () => {
+    render(
+      <AdditionalPeopleFields product={getProduct('home')} people={[]} onChange={() => undefined} />,
+    )
+
+    expect(screen.getByText(/no separate per-person loading/i)).toBeInTheDocument()
+    expect(screen.queryByText(/this does not change the price/i)).not.toBeInTheDocument()
+  })
+
   it('shows a bundle saving, gaps in cover and the monthly choice before buying', async () => {
     const user = userEvent.setup()
     open([], '/quote/home')

@@ -197,7 +197,7 @@ export function PolicySchedulePage({ policyNumber }: { policyNumber: string }) {
                         ))}
                       </ul>
                     </td>
-                    <td>{formatCurrency(endorsement.adjustment)}</td>
+                    <td>{formatCurrency(endorsement.chargedAmount ?? endorsement.adjustment)}</td>
                   </tr>
                 ))}
               </tbody>
