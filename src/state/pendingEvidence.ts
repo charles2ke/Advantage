@@ -1,6 +1,8 @@
 import { createContext, useContext } from 'react'
 import type { ClaimAttachment } from '../domain/types'
 
+export const ClaimReconciliationContext = createContext<readonly string[]>([])
+
 export interface PendingEvidenceFile {
   attachment: ClaimAttachment
   file: File | undefined

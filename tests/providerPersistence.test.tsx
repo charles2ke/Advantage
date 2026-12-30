@@ -9,7 +9,7 @@ import { useApp } from '../src/state/AppContext'
 import { appReducer } from '../src/state/appReducer'
 import { usePendingEvidence } from '../src/state/pendingEvidence'
 import { useRemote } from '../src/state/RemoteContext'
-import { decryptState, loadAccount, unlockWithPassword, VAULT_KEY } from '../src/state/vault'
+import { ACCOUNT_KEY, createAccount, decryptState, encryptState, loadAccount, unlockWithPassword, VAULT_KEY } from '../src/state/vault'
 import { emptyState, saveState, STORAGE_KEY } from '../src/state/storage'
 import type { QuoteInput } from '../src/domain/types'
 
@@ -113,6 +113,25 @@ function Harness() {
       <output data-testid="local-status">{status}</output>
       <output data-testid="local-acknowledgement">{acknowledgement}</output>
       {problem && <output>{problem}</output>}
+    </>
+  )
+}
+
+function ReplaceHarness() {
+  const { replaceAndSave } = useApp()
+  const [result, setResult] = useState('')
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() =>
+          void replaceAndSave({ ...emptyState, dismissedNotifications: ['replacement-record'] })
+            .then((saved) => setResult(saved ? 'saved' : 'failed'))
+        }
+      >
+        Replace local records
+      </button>
+      <output data-testid="replacement-result">{result}</output>
     </>
   )
 }
@@ -279,6 +298,7 @@ it('preserves a normal dispatch queued during an encrypted dispatchAndWait save'
   const encryptionStarted = new Promise<void>((resolve) => {
     signalEncryption = resolve
   })
+
   encryption.gate = new Promise<void>((resolve) => {
     releaseEncryption = resolve
   })
@@ -299,4 +319,54 @@ it('preserves a normal dispatch queued during an encrypted dispatchAndWait save'
     expect(saved.dismissedNotifications).toContain('persisted-local-change')
     expect(saved.quotes.map((quote) => quote.id)).toContain('local-quote')
   })
+})
+
+it('keeps an action dispatched during encrypted replacement on top of the replacement', async () => {
+  const user = userEvent.setup()
+  render(
+    <Providers>
+      <Harness />
+      <ReplaceHarness />
+    </Providers>,
+  )
+  await user.click(screen.getByRole('button', { name: 'Create local account' }))
+  await waitFor(() => expect(screen.getByTestId('local-status')).toHaveTextContent('unlocked'))
+  const key = (await unlockWithPassword(loadAccount(localStorage)!, password))!
+  const saved = () => decryptState(localStorage.getItem(VAULT_KEY)!, key)
+  await user.click(screen.getByRole('button', { name: 'Persist local acknowledgement' }))
+  await waitFor(async () =>
+    expect((await saved()).dismissedNotifications).toContain('persisted-local-change'),
+  )
+  let release!: () => void
+  const started = new Promise<void>((resolve) => { encryption.entered = resolve })
+  encryption.gate = new Promise<void>((resolve) => { release = resolve })
+  await user.click(screen.getByRole('button', { name: 'Replace local records' }))
+  await started
+  await user.click(screen.getByRole('button', { name: 'Change local records' }))
+  release()
+  await waitFor(async () => {
+    const state = await saved()
+    expect(state.dismissedNotifications).toEqual(['replacement-record'])
+    expect(state.quotes.map((quote) => quote.id)).toEqual(['local-quote'])
+  })
+})
+
+it('does not overwrite a different account installed while replacement is encrypting', async () => {
+  const user = userEvent.setup()
+  render(<Providers><Harness /><ReplaceHarness /></Providers>)
+  await user.click(screen.getByRole('button', { name: 'Create local account' }))
+  await waitFor(() => expect(screen.getByTestId('local-status')).toHaveTextContent('unlocked'))
+  const other = await createAccount('Other', 'another secure password')
+  const otherVault = await encryptState(emptyState, other.dataKey)
+  let release!: () => void
+  const started = new Promise<void>((resolve) => { encryption.entered = resolve })
+  encryption.gate = new Promise<void>((resolve) => { release = resolve })
+  await user.click(screen.getByRole('button', { name: 'Replace local records' }))
+  await started
+  localStorage.setItem(ACCOUNT_KEY, JSON.stringify(other.account))
+  localStorage.setItem(VAULT_KEY, otherVault)
+  release()
+  await waitFor(() => expect(screen.getByTestId('replacement-result')).toHaveTextContent('failed'))
+  expect(localStorage.getItem(ACCOUNT_KEY)).toBe(JSON.stringify(other.account))
+  expect(localStorage.getItem(VAULT_KEY)).toBe(otherVault)
 })

@@ -185,6 +185,41 @@ describe('Customer accounts', () => {
     ).toBe(200)
   })
 
+  it('allows a missing evidence file to be declined and legacy details-only attachments to advance', async () => {
+    const store = memoryStore()
+    const api = await start({ store })
+    const ana = await api.register('ana@example.com')
+    const { policy } = await buy(ana.call)
+
+    const declined = await ana.call('POST', '/claims', claimOn(policy.policyNumber))
+    expect(declined.status).toBe(201)
+    expect(
+      (await api.operator(
+        'POST',
+        `/claims/${declined.body.claim.reference}/advance?customer=${ana.id}`,
+        { status: 'declined', note: 'Evidence was not supplied.' },
+      )).status,
+    ).toBe(200)
+
+    const legacy = await ana.call('POST', '/claims', {
+      ...claimOn(policy.policyNumber),
+      id: 'legacy-claim',
+    })
+    expect(legacy.status).toBe(201)
+    const customer = store.saved.customers?.find((item) => item.id === ana.id)
+    const claim = customer?.claims.find((item) => item.id === 'legacy-claim')
+    if (!claim?.attachments?.[0]) throw new Error('Legacy claim attachment was not found')
+    delete claim.attachments[0].id
+
+    expect(
+      (await api.operator(
+        'POST',
+        `/claims/${legacy.body.claim.reference}/advance?customer=${ana.id}`,
+        { status: 'in_review', note: 'Review legacy details.' },
+      )).status,
+    ).toBe(200)
+  })
+
   it('keeps each customer’s quotes, policies, claims and files from every other customer', async () => {
     const api = await start()
     const ana = await api.register('ana@example.com')
@@ -551,6 +586,25 @@ describe('Customer accounts', () => {
     expect((await call('GET', '/state')).status).toBe(401)
   })
 
+  it('shares the account password-guess limit between sign-in and password changes', async () => {
+    const api = await start()
+    const ana = await api.register('ana@example.com')
+    const ben = await api.register('ben@example.com')
+    const change = { currentPassword: 'a wrong password', password: 'a new valid password' }
+
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      expect((await ana.call('PUT', '/account/password', change)).status).toBe(403)
+      expect((await api.anyone('POST', '/session', {
+        email: 'ana@example.com', password: 'a wrong password',
+      })).status).toBe(401)
+    }
+    expect((await ana.call('PUT', '/account/password', change)).status).toBe(429)
+    expect((await api.anyone('POST', '/session', {
+      email: 'ana@example.com', password,
+    })).status).toBe(429)
+    expect((await ben.call('PUT', '/account/password', change)).status).toBe(403)
+  })
+
   it('limits password guesses by address and by account', async () => {
     const api = await start({ loginLimit: { windowMs: 60_000, max: 2 } })
     const guess = () => api.anyone('POST', '/session', { email: 'ana@example.com', password: 'guess' })
@@ -897,7 +951,9 @@ describe('Files on disk', () => {
     cleanups.push(() => rm(directory, { recursive: true, force: true }))
     const evidence = fileEvidenceStore(directory)
 
+    expect(await evidence.exists('missing')).toBe(false)
     expect(await evidence.add('photo', photo)).toBe(true)
+    expect(await evidence.exists('photo')).toBe(true)
     expect(await evidence.add('photo', new Uint8Array([9, 9, 9, 9]))).toBe(false)
     expect([...(await evidence.read('photo'))!]).toEqual([...photo])
   })

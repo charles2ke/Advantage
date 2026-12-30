@@ -4,7 +4,7 @@ import { ClaimDraftContext } from './claimDraft'
 import { PendingEvidenceProvider } from './PendingEvidenceProvider'
 
 /** Keeps an assistant claim draft inside the mounted provider tree and account scope. */
-export function ClaimDraftScopeProvider({ scope, children }: { scope: string; children: ReactNode }) {
+export function ClaimDraftScopeProvider({ scope, pendingScope = scope, children }: { scope: string; pendingScope?: string; children: ReactNode }) {
   const [scoped, setScoped] = useState<{ scope: string; draft: ClaimDraft | null }>({
     scope,
     draft: null,
@@ -22,7 +22,7 @@ export function ClaimDraftScopeProvider({ scope, children }: { scope: string; ch
 
   return (
     <ClaimDraftContext.Provider value={value}>
-      <PendingEvidenceProvider scope={scope}>{children}</PendingEvidenceProvider>
+      <PendingEvidenceProvider scope={pendingScope}>{children}</PendingEvidenceProvider>
     </ClaimDraftContext.Provider>
   )
 }

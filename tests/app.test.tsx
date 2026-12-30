@@ -788,6 +788,28 @@ describe('Keeping data safe', () => {
     expect(screen.getByText('ADV-AUTO-000001')).toBeInTheDocument()
   })
 
+  it('refreshes the agreed cancellation balance after another tab changes claims', async () => {
+    const user = userEvent.setup()
+    const bought = buyPolicy('p1', daysAgo(20))
+    seed(bought, '/policies')
+    renderApp()
+
+    await user.click(screen.getByRole('button', { name: /cancel policy/i }))
+    const confirmation = screen.getByRole('group', { name: /confirm cancellation/i })
+    const initialPreview = confirmation.textContent
+
+    saveState(buildState([...bought, makeClaim('c1', 2400)]), localStorage)
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY }))
+    })
+
+    await user.click(within(confirmation).getByRole('button', { name: /yes, cancel/i }))
+
+    expect(await screen.findByText(/cancellation balance changed/i)).toBeInTheDocument()
+    expect(confirmation.textContent).not.toBe(initialPreview)
+    expect(screen.getByRole('button', { name: /cancel policy/i })).toBeInTheDocument()
+  })
+
   it('restores a backup after showing what it contains', async () => {
     const user = userEvent.setup()
     window.location.hash = '/admin'

@@ -96,9 +96,13 @@ export function AppProvider({
   const stateFromStorage = useRef<AppState | null>(null)
   const stateRef = useRef(state)
   const dispatchInProgress = useRef(false)
+  const replacementInProgress = useRef(false)
+  const replacementCount = useRef(0)
+  const replacementQueue = useRef<Promise<void>>(Promise.resolve())
+  const replacementGeneration = useRef(0)
   const deferredActions = useRef<AppAction[]>([])
   const dispatch = useCallback((action: AppAction) => {
-    if (dispatchInProgress.current) {
+    if (dispatchInProgress.current || replacementInProgress.current) {
       deferredActions.current.push(action)
       return
     }
@@ -139,12 +143,18 @@ export function AppProvider({
   )
 
   const enqueueSave = useCallback((next: AppState, key: CryptoKey): Promise<boolean> => {
+    const expected = accountRef.current
+    const generation = lifecycle.current
     const result = saving.current.then(async () => {
       try {
         const sealed = await encryptState(next, key)
-        if (dataKey.current !== key) return false
         const storage = browserStorage()
-        if (!storage) return false
+        if (
+          !storage ||
+          dataKey.current !== key ||
+          lifecycle.current !== generation ||
+          !sameAccount(loadAccount(storage), expected)
+        ) return false
         storage.setItem(VAULT_KEY, sealed)
         return true
       } catch {
@@ -238,24 +248,60 @@ export function AppProvider({
     next: AppState,
     options?: { discardUnreadable?: boolean },
   ) => {
+    const generation = lifecycle.current
+    const expected = accountRef.current
     const key = dataKey.current
-    let saved = false
-    if (status === 'open') {
-      saved = saveState(next, undefined, options)
-    } else if (status === 'unlocked' && key) {
-      await saving.current
-      saved = await enqueueSave(next, key)
-      saved = saved && dataKey.current === key
+    const isCurrent = () => {
+      const stored = loadAccount(browserStorage())
+      return lifecycle.current === generation &&
+        dataKey.current === key &&
+        (expected ? sameAccount(stored, expected) : !stored && !accountRef.current)
     }
-    if (!saved) {
-      setSaveFailed(true)
-      return false
+    if (replacementCount.current === 0) replacementGeneration.current = generation
+    replacementCount.current += 1
+    replacementInProgress.current = true
+    const result = replacementQueue.current.then(async () => {
+      let queued: Promise<void>
+      do {
+        queued = dispatchQueue.current
+        await queued
+      } while (queued !== dispatchQueue.current)
+
+      if (!isCurrent()) return false
+      let saved = false
+      if (status === 'open') {
+        saved = saveState(next, undefined, options)
+      } else if (status === 'unlocked' && key) {
+        await saving.current
+        saved = await enqueueSave(next, key)
+        saved = saved && isCurrent()
+      }
+      if (!saved) {
+        setSaveFailed(true)
+        return false
+      }
+      stateFromStorage.current = next
+      stateRef.current = next
+      reducerDispatch({ type: 'state/replaced', state: next })
+      setSaveFailed(false)
+      return true
+    })
+    replacementQueue.current = result.then(() => undefined, () => undefined)
+    try {
+      return await result
+    } finally {
+      replacementCount.current -= 1
+      if (replacementCount.current === 0) {
+        replacementInProgress.current = false
+        const deferred = deferredActions.current.splice(0)
+        if (replacementGeneration.current === lifecycle.current && isCurrent()) {
+          for (const deferredAction of deferred) {
+            stateRef.current = appReducer(stateRef.current, deferredAction)
+            reducerDispatch(deferredAction)
+          }
+        }
+      }
     }
-    stateFromStorage.current = next
-    stateRef.current = next
-    reducerDispatch({ type: 'state/replaced', state: next })
-    setSaveFailed(false)
-    return true
   }, [enqueueSave, reducerDispatch, status])
 
   const lock = useCallback(async () => {
@@ -620,6 +666,9 @@ export function AppProvider({
   const dispatchAndWait = useCallback(
     (action: AppAction) => {
       const result = dispatchQueue.current.then(async () => {
+        if (replacementInProgress.current) {
+          throw new Error('Your local records are being replaced. Try again after replacement finishes.')
+        }
         const key = dataKey.current
         const generation = lifecycle.current
         const mode = key ? 'unlocked' : accountRef.current ? 'locked' : 'open'
@@ -671,11 +720,13 @@ export function AppProvider({
           }
         } finally {
           dispatchInProgress.current = false
-          const deferred = deferredActions.current.splice(0)
-          if (lifecycle.current === generation) {
-            for (const deferredAction of deferred) {
-              stateRef.current = appReducer(stateRef.current, deferredAction)
-              reducerDispatch(deferredAction)
+          if (!replacementInProgress.current) {
+            const deferred = deferredActions.current.splice(0)
+            if (lifecycle.current === generation) {
+              for (const deferredAction of deferred) {
+                stateRef.current = appReducer(stateRef.current, deferredAction)
+                reducerDispatch(deferredAction)
+              }
             }
           }
         }
@@ -732,6 +783,11 @@ export function AppProvider({
               scope={
                 account
                   ? `local:${status}:${account.createdAt}:${account.password.salt}`
+                  : 'local:open'
+              }
+              pendingScope={
+                account
+                  ? `local:${account.createdAt}:${account.password.salt}`
                   : 'local:open'
               }
             >

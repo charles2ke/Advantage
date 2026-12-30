@@ -6,6 +6,7 @@ import { useApp } from '../src/state/AppContext'
 import { useEvidence } from '../src/state/EvidenceContext'
 import { appReducer } from '../src/state/appReducer'
 import { RemoteAppProvider } from '../src/state/RemoteAppProvider'
+import { usePendingEvidence } from '../src/state/pendingEvidence'
 import { RemoteError } from '../src/state/remote'
 import { emptyState } from '../src/state/storage'
 import { NotificationsPage } from '../src/pages/NotificationsPage'
@@ -218,6 +219,33 @@ function renderRemote({
   )
 }
 
+function PendingClaimHarness() {
+  const { dispatchAndWait, retryRefresh } = useApp()
+  const { pending, save } = usePendingEvidence()
+  return (
+    <>
+      <output data-testid="pending-claim">{pending[0]?.failure ?? (pending[0] ? 'saving' : 'none')}</output>
+      <button type="button" onClick={() => {
+        const file = new File(['receipt'], 'receipt.txt', { type: 'text/plain' })
+        const attachment = { id: 'file-1', name: file.name, type: file.type, size: file.size }
+        const input = {
+          policyNumber: 'ADV-AUTO-000001',
+          incidentDate: '2026-03-01',
+          description: 'The car was damaged in a collision on the road.',
+          amountClaimed: 500,
+          attachments: [attachment],
+        }
+        const claim = dispatchAndWait({
+          type: 'claim/created', id: 'claim-uncertain', input, now: '2026-03-01T09:30:00.000Z',
+        })
+        save('claim-uncertain', [{ attachment, file }], claim, { ...input, amountClaimed: '500' })
+      }}>Submit pending claim</button>
+      <button type="button" onClick={() => void retryRefresh()}>Refresh pending claim</button>
+      <button type="button" onClick={() => pending[0] && save(pending[0].claimId, pending[0].files)}>Retry pending files</button>
+    </>
+  )
+}
+
 afterEach(() => {
   cleanup()
   remote.fetchState.mockReset()
@@ -408,6 +436,87 @@ describe('remote records', () => {
     await waitFor(() =>
       expect(screen.getByTestId('acknowledgement')).toHaveTextContent('acknowledged'),
     )
+  })
+
+  it.each([
+    { status: 0, conflict: false, uploads: 1 },
+    { status: 0, conflict: true, uploads: 0 },
+    { status: 409, conflict: false, uploads: 0 },
+  ])('reconciles pending files only after a later matching refresh ($status, $conflict)', async ({ status, conflict, uploads }) => {
+    const user = userEvent.setup()
+    const quoted = appReducer(emptyState, {
+      type: 'quote/created', id: 'quote-1', input: quoteInput, now: '2026-02-28T09:30:00.000Z',
+    })
+    const initial = appReducer(quoted, {
+      type: 'quote/accepted', id: 'policy-1', quoteId: 'quote-1', now: '2026-02-28T09:30:00.000Z',
+    })
+    const saved = appReducer(initial, {
+      type: 'claim/created', id: 'claim-uncertain',
+      input: {
+        policyNumber: 'ADV-AUTO-000001', incidentDate: '2026-03-01',
+        description: 'The car was damaged in a collision on the road.',
+        amountClaimed: conflict ? 600 : 500,
+        attachments: [{ id: 'file-1', name: 'receipt.txt', type: 'text/plain', size: 7 }],
+      },
+      now: '2026-03-01T09:30:00.000Z',
+    })
+    expect(saved.claims).toHaveLength(1)
+    remote.fetchState.mockResolvedValueOnce(initial).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(saved)
+    remote.sendAction.mockRejectedValueOnce(new RemoteError(status, 'submission failed'))
+    remote.uploadEvidence.mockResolvedValue(undefined)
+    render(
+      <RemoteAppProvider session={session} runInOrder={(request) => request()} onExpired={vi.fn()} onSignOut={vi.fn()} onProblem={vi.fn()}>
+        <PendingClaimHarness />
+      </RemoteAppProvider>,
+    )
+    await user.click(await screen.findByRole('button', { name: 'Submit pending claim' }))
+    await waitFor(() => expect(screen.getByTestId('pending-claim')).toHaveTextContent('claim'))
+    await user.click(screen.getByRole('button', { name: 'Refresh pending claim' }))
+    await waitFor(() => expect(remote.fetchState).toHaveBeenCalledTimes(3))
+    if (uploads) {
+      await waitFor(() => expect(screen.getByTestId('pending-claim')).toHaveTextContent('none'))
+      expect(remote.uploadEvidence).toHaveBeenCalledTimes(1)
+      expect(remote.uploadEvidence.mock.calls[0][3]).toBeInstanceOf(File)
+    } else {
+      expect(screen.getByTestId('pending-claim')).toHaveTextContent('claim')
+      expect(remote.uploadEvidence).not.toHaveBeenCalled()
+    }
+    expect(remote.sendAction).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps files retryable if an upload fails after late claim reconciliation', async () => {
+    const user = userEvent.setup()
+    const quoted = appReducer(emptyState, {
+      type: 'quote/created', id: 'quote-1', input: quoteInput, now: '2026-02-28T09:30:00.000Z',
+    })
+    const initial = appReducer(quoted, {
+      type: 'quote/accepted', id: 'policy-1', quoteId: 'quote-1', now: '2026-02-28T09:30:00.000Z',
+    })
+    const saved = appReducer(initial, {
+      type: 'claim/created', id: 'claim-uncertain',
+      input: {
+        policyNumber: 'ADV-AUTO-000001', incidentDate: '2026-03-01',
+        description: 'The car was damaged in a collision on the road.', amountClaimed: 500,
+        attachments: [{ id: 'file-1', name: 'receipt.txt', type: 'text/plain', size: 7 }],
+      },
+      now: '2026-03-01T09:30:00.000Z',
+    })
+    remote.fetchState.mockResolvedValueOnce(initial).mockResolvedValueOnce(initial).mockResolvedValue(saved)
+    remote.sendAction.mockRejectedValueOnce(new RemoteError(0, 'response lost'))
+    remote.uploadEvidence.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(undefined)
+    render(
+      <RemoteAppProvider session={session} runInOrder={(request) => request()} onExpired={vi.fn()} onSignOut={vi.fn()} onProblem={vi.fn()}>
+        <PendingClaimHarness />
+      </RemoteAppProvider>,
+    )
+    await user.click(await screen.findByRole('button', { name: 'Submit pending claim' }))
+    await waitFor(() => expect(screen.getByTestId('pending-claim')).toHaveTextContent('claim'))
+    await user.click(screen.getByRole('button', { name: 'Refresh pending claim' }))
+    await waitFor(() => expect(screen.getByTestId('pending-claim')).toHaveTextContent('file'))
+    await user.click(screen.getByRole('button', { name: 'Retry pending files' }))
+    await waitFor(() => expect(screen.getByTestId('pending-claim')).toHaveTextContent('none'))
+    expect(remote.uploadEvidence).toHaveBeenCalledTimes(2)
+    expect(remote.uploadEvidence.mock.calls[0][3]).toBe(remote.uploadEvidence.mock.calls[1][3])
   })
 
   it.each([

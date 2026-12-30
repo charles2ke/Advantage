@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { useEvidence } from './EvidenceContext'
 import { LeaveGuardContext } from './leaveGuard'
 import {
+  ClaimReconciliationContext,
   PendingEvidenceContext,
   type PendingEvidence,
   type PendingEvidenceFile,
@@ -21,6 +22,7 @@ function emptyScope(scope: string): ScopedEvidence {
 
 export function PendingEvidenceProvider({ scope, children }: { scope: string; children: ReactNode }) {
   const evidence = useEvidence()
+  const reconciledClaims = useContext(ClaimReconciliationContext)
   const [scoped, setScoped] = useState<ScopedEvidence>(() => emptyScope(scope))
   const active = useRef({ scope, pending: [] as PendingEvidence[], saving: new Set<string>(), replacing: false })
   const registerLeaveGuard = useContext(LeaveGuardContext)
@@ -121,6 +123,14 @@ export function PendingEvidenceProvider({ scope, children }: { scope: string; ch
       upload()
     }
   }, [evidence, scope])
+
+  useEffect(() => {
+    for (const item of pending) {
+      if (item.failure === 'claim' && reconciledClaims.includes(item.claimId)) {
+        save(item.claimId, item.files, Promise.resolve(), item.draft)
+      }
+    }
+  }, [pending, reconciledClaims, save])
 
   const discard = useCallback(async (claimId: string) => {
     const bucket = active.current

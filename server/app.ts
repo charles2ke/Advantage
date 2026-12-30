@@ -1182,17 +1182,22 @@ export async function createApi(options: ApiOptions) {
           if (!claim) {
             throw new HttpError(404, ['There is no claim with this reference.'])
           }
-          for (const attachment of claim.attachments ?? []) {
-            if (!attachment.id) {
-              throw new HttpError(409, ['Claim evidence is missing for a declared file.'])
-            }
-            const key = JSON.stringify([caller.customerId, claim.id, attachment.id])
-            const gate = evidenceGates.get(key)
-            if (gate) {
-              await Promise.allSettled([...gate.active])
-            }
-            if (!(await evidence.read(key))) {
-              throw new HttpError(409, ['Claim evidence is missing for a declared file.'])
+          if (parsed.value.status !== 'declined') {
+            for (const attachment of claim.attachments ?? []) {
+              if (!attachment.id) {
+                continue
+              }
+              const key = JSON.stringify([caller.customerId, claim.id, attachment.id])
+              const gate = evidenceGates.get(key)
+              if (gate) {
+                await Promise.allSettled([...gate.active])
+              }
+              const exists = evidence.exists
+                ? await evidence.exists(key)
+                : !!await evidence.read(key)
+              if (!exists) {
+                throw new HttpError(409, ['Claim evidence is missing for a declared file.'])
+              }
             }
           }
           const advanced = appReducer(current, {
@@ -1423,6 +1428,9 @@ export async function createApi(options: ApiOptions) {
         const parsed = parsePasswordChange(await body())
         if (!parsed.ok) {
           unprocessable(parsed.errors)
+        }
+        if (!limitAccount(customer.email, Date.now()).allowed) {
+          throw new HttpError(429, ['Too many attempts to sign in to this account. Try again in 15 minutes.'])
         }
         if (!(await checkPassword(parsed.value.currentPassword, customer.passwordHash))) {
           throw new HttpError(403, ['The current password is not right.'])

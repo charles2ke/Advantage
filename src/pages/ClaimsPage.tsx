@@ -259,6 +259,7 @@ export function ClaimsPage() {
     const id = newId()
     const claim = dispatchAndWait({ type: 'claim/created', id, input, now: now.toISOString() })
     setSubmittedClaimId(id)
+    restoredClaimId.current = id
     saveEvidence(
       id,
       attachments.map((attachment) => ({

@@ -375,8 +375,8 @@ not JSON, 422 for invalid details and 429 when the rate limit is reached.
 Know the limits before putting it to use:
 
 - Email addresses are not verified, and registering tells whether an address is already taken.
-- Sign-in is limited to 10 attempts a minute for each client and 20 in 15 minutes for each address,
-  which also lets somebody hold up another person's sign-in.
+- Sign-in and password changes share limits of 10 attempts a minute per client and 20 in 15 minutes
+  per account address, which also lets somebody hold up another person's sign-in or password change.
 - A customer who forgets their password needs the operator to set a new one.
 - Evidence files are stored on the server's disk, up to 200 MB for each customer, and are not
   encrypted there. There is no client for a cloud object store; `server/evidence.ts` holds the

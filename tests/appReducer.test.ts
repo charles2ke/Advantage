@@ -11,6 +11,7 @@ import {
 } from '../src/state/storage'
 import type { QuoteInput } from '../src/domain/types'
 import { notificationsOn } from '../src/domain/notifications'
+import { cancellationBalance } from '../src/domain/policies'
 import { activeNotifications } from '../src/state/selectors'
 
 const now = '2026-01-01T00:00:00.000Z'
@@ -133,6 +134,37 @@ describe('appReducer', () => {
       cancelledAt: now,
       refund: state.policies[0].premium.total,
     })
+  })
+
+  it('rejects a local cancellation balance made stale by a claim in another tab', () => {
+    const beforeClaim = run(issued)
+    const previewedAt = '2026-02-11T00:00:00.000Z'
+    const agreedBalance = cancellationBalance(
+      beforeClaim.policies[0],
+      new Date(previewedAt),
+      beforeClaim.claims,
+    )
+    const changedElsewhere = appReducer(beforeClaim, claimFor('c1', 1200))
+    const cancelledAt = '2026-02-12T00:00:00.000Z'
+    const staleCancellation: AppAction = {
+      type: 'policy/cancelled',
+      policyId: 'p1',
+      now: cancelledAt,
+      agreedBalance,
+    }
+
+    expect(appReducer(changedElsewhere, staleCancellation)).toBe(changedElsewhere)
+
+    const freshBalance = cancellationBalance(
+      changedElsewhere.policies[0],
+      new Date(cancelledAt),
+      changedElsewhere.claims,
+    )
+    const cancelled = appReducer(changedElsewhere, {
+      ...staleCancellation,
+      agreedBalance: freshBalance,
+    })
+    expect(cancelled.policies[0].status).toBe('cancelled')
   })
 
   it('renews a policy at the price worked out with the current settings', () => {

@@ -14,6 +14,7 @@ import {
 import { getMarket } from '../domain/markets'
 import { isPaymentMethod, payInstalment } from '../domain/payments'
 import {
+  cancellationBalance,
   cancelPolicy,
   countPoliciesInForce,
   isRenewable,
@@ -138,13 +139,19 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     }
     case 'policy/cancelled': {
       const policy = state.policies.find((candidate) => candidate.id === action.policyId)
-      if (!policy || policy.status === 'cancelled') {
+      const now = new Date(action.now)
+      if (
+        !policy ||
+        policy.status === 'cancelled' ||
+        (action.agreedBalance !== undefined &&
+          action.agreedBalance !== cancellationBalance(policy, now, state.claims))
+      ) {
         return state
       }
       return replacePolicy(
         state,
         policy,
-        cancelPolicy(policy, new Date(action.now), state.claims, action.agreedBalance),
+        cancelPolicy(policy, now, state.claims, action.agreedBalance),
       )
     }
     case 'policy/renewed': {

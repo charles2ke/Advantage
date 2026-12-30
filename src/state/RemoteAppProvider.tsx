@@ -5,6 +5,7 @@ import { AppContext, type AppContextValue } from './AppContext'
 import { appReducer, type AppAction } from './appReducer'
 import { EvidenceContext, type EvidenceContextValue } from './EvidenceContext'
 import { ClaimDraftScopeProvider } from './ClaimDraftScopeProvider'
+import { ClaimReconciliationContext } from './pendingEvidence'
 import {
   downloadEvidence,
   discardEvidence,
@@ -98,6 +99,8 @@ export function RemoteAppProvider({
   const [loadError, setLoadError] = useState<string | null>(null)
   const [refreshError, setRefreshError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
+  const [reconciledClaims, setReconciledClaims] = useState<string[]>([])
+  const uncertainClaims = useRef(new Map<string, Extract<AppAction, { type: 'claim/created' }>>())
   // Token renewal must not reset drafts or pending files for this mounted account.
   const [scope] = useState(() => `remote:${session.url}:${session.token}`)
   const activeToken = useRef(session.token)
@@ -120,6 +123,17 @@ export function RemoteAppProvider({
   const show = useCallback((next: AppState) => {
     shown.current = next
     setState(next)
+  }, [])
+
+  const reconcileClaims = useCallback((next: AppState) => {
+    const matched: string[] = []
+    for (const [id, action] of uncertainClaims.current) {
+      if (next.claims.some((claim) => uncertainClaimMatches(action, claim))) {
+        uncertainClaims.current.delete(id)
+        matched.push(id)
+      }
+    }
+    if (matched.length) setReconciledClaims((current) => [...current, ...matched])
   }, [])
 
   const report = useCallback(
@@ -278,6 +292,7 @@ export function RemoteAppProvider({
               setRefreshError(message)
             }
             waiting.current -= 1
+            if (adoptFetchedState && next) reconcileClaims(next)
             if (waiting.current === 0) {
               if (adoptFetchedState && refreshed && next && pendingQuotes.current.size === 0) {
                 show(next)
@@ -289,12 +304,20 @@ export function RemoteAppProvider({
             }
           }
         }
+        if (
+          failed &&
+          requestError instanceof RemoteError &&
+          requestError.status === 0 &&
+          action?.type === 'claim/created'
+        ) {
+          uncertainClaims.current.set(action.id, action)
+        }
         if (requestError && !reconciledClaim) {
           throw requestError
         }
       })
     },
-    [runInOrder, session, show],
+    [reconcileClaims, runInOrder, session, show],
   )
 
   /** Brings in changes made elsewhere, such as a claim an operator has settled. */
@@ -318,6 +341,7 @@ export function RemoteAppProvider({
           confirmed.current = next
           acknowledgedState.current = next
           authorityPending.current = false
+          reconcileClaims(next)
           show(next)
           setRefreshError(null)
           setLoadError(null)
@@ -349,7 +373,7 @@ export function RemoteAppProvider({
       }
       return false
     }
-  }, [onExpired, session, show])
+  }, [onExpired, reconcileClaims, session, show])
 
   useEffect(() => {
     function onVisible() {
@@ -479,9 +503,11 @@ export function RemoteAppProvider({
   return (
     <AppContext.Provider value={appValue}>
       <EvidenceContext.Provider value={evidenceValue}>
-        <ClaimDraftScopeProvider scope={scope}>
-          {children}
-        </ClaimDraftScopeProvider>
+        <ClaimReconciliationContext.Provider value={reconciledClaims}>
+          <ClaimDraftScopeProvider scope={scope}>
+            {children}
+          </ClaimDraftScopeProvider>
+        </ClaimReconciliationContext.Provider>
       </EvidenceContext.Provider>
     </AppContext.Provider>
   )

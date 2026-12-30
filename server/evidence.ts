@@ -10,6 +10,8 @@ export interface EvidenceStore {
   /** Keeps a file, or returns false when there already is one under this key. */
   add(key: string, bytes: Buffer): Promise<boolean>
   read(key: string): Promise<Buffer | undefined>
+  /** Reports whether a file exists without returning its bytes. */
+  exists?(key: string): Promise<boolean>
   /** Removes a file and reports whether it was present. */
   remove(key: string): Promise<boolean>
 }
@@ -27,6 +29,9 @@ export function memoryEvidenceStore(): EvidenceStore {
     },
     async read(key) {
       return files.get(key)
+    },
+    async exists(key) {
+      return files.has(key)
     },
     async remove(key) {
       return files.delete(key)
@@ -84,6 +89,18 @@ export function fileEvidenceStore(directory: string): EvidenceStore {
       } catch (error) {
         if (hasCode(error, 'ENOENT')) {
           return undefined
+        }
+        throw error
+      }
+    },
+    async exists(key) {
+      try {
+        const file = await open(pathOf(key), 'r')
+        await file.close()
+        return true
+      } catch (error) {
+        if (hasCode(error, 'ENOENT')) {
+          return false
         }
         throw error
       }
