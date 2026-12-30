@@ -67,9 +67,14 @@ export function RemoteAppProvider({
 
   /** Runs a request after those before it, then takes over the server's records. */
   const enqueue = useCallback(
-    (request: () => Promise<void>): Promise<void> => {
-      waiting.current += 1
-      changes.current += 1
+    (
+      request: () => Promise<void>,
+      { refreshAfter = true }: { refreshAfter?: boolean } = {},
+    ): Promise<void> => {
+      if (refreshAfter) {
+        waiting.current += 1
+        changes.current += 1
+      }
       return runInOrder(async () => {
         let failed = false
         try {
@@ -79,16 +84,18 @@ export function RemoteAppProvider({
           throw error
         } finally {
           let refreshed = false
-          try {
-            confirmed.current = await fetchState(session)
-            refreshed = true
-          } catch {
-            // The next request, or returning to the page, tries again.
-          }
-          waiting.current -= 1
-          // A refused change is taken back; one that was kept stays even if the refresh failed.
-          if (waiting.current === 0 && confirmed.current && (refreshed || failed)) {
-            show(confirmed.current)
+          if (refreshAfter) {
+            try {
+              confirmed.current = await fetchState(session)
+              refreshed = true
+            } catch {
+              // The next request, or returning to the page, tries again.
+            }
+            waiting.current -= 1
+            // A refused change is taken back; one that was kept stays even if the refresh failed.
+            if (waiting.current === 0 && confirmed.current && (refreshed || failed)) {
+              show(confirmed.current)
+            }
           }
         }
       })
@@ -147,7 +154,11 @@ export function RemoteAppProvider({
       if (after === before) {
         return
       }
-      show(after)
+      // A remote quote is not shown until the server has priced and saved it. This also keeps
+      // the purchase action unavailable until the authoritative quote is in the app state.
+      if (action.type !== 'quote/created') {
+        show(after)
+      }
       const claimed =
         action.type === 'claim/created'
           ? before.policies.find((policy) => policy.policyNumber === action.input.policyNumber)
@@ -173,7 +184,7 @@ export function RemoteAppProvider({
       // Queued, so that the claim is on the server before its files.
       save: (claimId, { id }, file) =>
         id
-          ? enqueue(() => uploadEvidence(session, claimId, id, file))
+          ? enqueue(() => uploadEvidence(session, claimId, id, file), { refreshAfter: false })
           : Promise.reject(new Error('This file has no identifier.')),
       read: (claimId, attachment) => downloadEvidence(session, claimId, attachment),
       // The server looks after its own files.
