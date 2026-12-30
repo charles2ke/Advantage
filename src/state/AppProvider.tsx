@@ -764,11 +764,6 @@ export function AppProvider({
             if (next === current) {
               throw new Error('This change could not be applied. Refresh your records and try again.')
             }
-            if (action.type !== 'claim/created') {
-              stateRef.current = next
-              reducerDispatch(action)
-              return
-            }
             const saved =
               mode === 'open' ? saveState(next) : await enqueueSave(next, key!)
             if (

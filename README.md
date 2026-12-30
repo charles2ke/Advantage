@@ -83,8 +83,9 @@ customer, and the app can [sign in to it](#using-the-app-with-a-server).
   Reading the writing in photos, and records kept on a server, still need a connection
   (`src/offline.js`, `public/manifest.webmanifest`).
 - **Markets** — an administrator chooses the market, which sets how postcodes are checked, the name
-  and suggested rate of the tax, and how dates and numbers are written. Prices stay in pounds and
-  the text in English (`src/domain/markets.ts`).
+  and suggested rate of the tax, and how dates and numbers are written. The assistant accepts full
+  incident dates in the chosen market's US or day-first format. Prices stay in pounds and the text
+  in English (`src/domain/markets.ts`).
 - **Claims** — claims are validated against the policy (cover period, sum insured), given a
   reference and tracked through submitted → in review → approved/declined → settled. Claims in the
   same period of cover share the sum insured, handlers can add a note to each step, the settlement
@@ -429,6 +430,9 @@ settings.
   priced again with the current settings, the policyholder's age on the new start date and the
   other policies in force. A policy saved by an earlier version without its risk answers keeps its
   current premium.
+- **Local price confirmations** send the renewal or adjustment preview the customer agreed to
+  and recheck it against the local records before saving. Browser storage does not provide a
+  cross-tab transaction, so changes from another tab may not yet be reflected.
 - **Earlier periods of cover** are kept when a policy is renewed, so a claim can still be made for
   an incident in one of them, against the sum insured and terms of that day. The day a period ends
   belongs to the next one for claims. Proof and the schedule use the exact start and expiry times.

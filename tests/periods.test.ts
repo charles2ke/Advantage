@@ -142,5 +142,34 @@ describe('cancellation across a renewal', () => {
     const cancelled = cancelPolicy(renewedEarly, early)
     expect(cancelled).toMatchObject({ status: 'cancelled', refund: 740 })
     expect(cancelled.previousPeriods).toHaveLength(1)
+    expect(cancelled.previousPeriods![0].billing!.instalments.at(-1)).toMatchObject({
+      description: 'Cancellation refund',
+      amount: -10,
+    })
+    expect(cancelled.billing!.instalments.at(-1)).toMatchObject({
+      description: 'Cancellation refund',
+      amount: -730,
+    })
+  })
+
+  it('rounds each period settlement to currency precision', () => {
+    const previous = renewedEarly.previousPeriods![0]
+    const policy = {
+      ...renewedEarly,
+      previousPeriods: [{
+        ...previous,
+        billing: {
+          ...previous.billing!,
+          instalments: previous.billing!.instalments.map((instalment) => ({
+            ...instalment,
+            amount: instalment.amount + 0.01,
+          })),
+        },
+      }],
+    }
+
+    const cancelled = cancelPolicy(policy, early)
+    expect(cancelled.previousPeriods![0].billing!.instalments.at(-1)?.amount).toBe(-10.01)
+    expect(cancelled.refund).toBe(740.01)
   })
 })

@@ -99,7 +99,8 @@ async function buyMotorPolicy(user: ReturnType<typeof userEvent.setup>) {
   await user.selectOptions(screen.getByLabelText(/claims in the last 5 years/i), 'none')
   await user.selectOptions(screen.getByLabelText(/overnight parking/i), 'driveway')
   await user.click(screen.getByRole('button', { name: /see my price/i }))
-  await user.click(screen.getByRole('button', { name: /buy this policy/i }))
+  await user.click(await screen.findByRole('button', { name: /buy this policy/i }))
+  expect(await screen.findByText(/is now active/i)).toBeInTheDocument()
 }
 
 describe('Advantage platform', () => {
@@ -737,14 +738,19 @@ describe('Keeping data safe', () => {
       }
       originalSetItem.call(this, key, value)
     })
-    async function cancelPolicy(index: number) {
-      const cancel = screen.getAllByRole('button', { name: 'Cancel policy' })[index]
+    async function openCancellation() {
+      const cancel = screen.getAllByRole('button', { name: 'Cancel policy' })[0]
       const card = cancel.closest('article')!
       await user.click(cancel)
+      return card
+    }
+    async function submitCancellation(card: HTMLElement) {
       const confirm = within(card).getByRole('group', { name: /confirm cancellation/i })
       const submit = within(confirm).getByRole('button', { name: /yes, cancel/i })
       await waitFor(() => expect(submit).toBeEnabled())
       await user.click(submit)
+    }
+    async function expectCancelled(card: HTMLElement) {
       expect(await within(card).findByRole('status')).toHaveTextContent(/policy cancelled/i)
     }
 
@@ -752,7 +758,14 @@ describe('Keeping data safe', () => {
       renderApp()
       expect(screen.queryByText(/could not be saved/i)).not.toBeInTheDocument()
 
-      await cancelPolicy(0)
+      const first = await openCancellation()
+      await submitCancellation(first)
+      expect(await within(first).findByRole('alert')).toHaveTextContent(/could not be saved/i)
+      expect(within(first).queryByText(/policy cancelled/i)).not.toBeInTheDocument()
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).policies).toMatchObject([
+        { status: 'active' },
+        { status: 'active' },
+      ])
 
       const warning = (await screen.findByText(/your latest changes could not be saved/i))
         .closest('[role="alert"]')
@@ -761,7 +774,11 @@ describe('Keeping data safe', () => {
         .toHaveAttribute('href', '#/admin')
 
       full = false
-      await cancelPolicy(0)
+      await submitCancellation(first)
+      await expectCancelled(first)
+      const second = await openCancellation()
+      await submitCancellation(second)
+      await expectCancelled(second)
 
       await waitFor(() =>
         expect(screen.queryByText(/could not be saved/i)).not.toBeInTheDocument(),

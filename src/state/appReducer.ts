@@ -1,5 +1,7 @@
 import {
+  adjustmentPreviewsMatch,
   adjustPolicy,
+  previewAdjustment,
   validateAdjustment,
   type AdjustmentPreview,
   type PolicyAdjustment,
@@ -19,7 +21,9 @@ import {
   countPoliciesInForce,
   isRenewable,
   issuePolicy,
+  previewRenewal,
   renewPolicy,
+  renewalPreviewsMatch,
   type RenewalPreview,
 } from '../domain/policies'
 import { createQuote, quoteStatus } from '../domain/rating'
@@ -31,7 +35,7 @@ import type {
   Policy,
   QuoteInput,
 } from '../domain/types'
-import { policyByNumber, renewalPremium } from './selectors'
+import { policyByNumber } from './selectors'
 import type { AppState } from './storage'
 
 export type AppAction =
@@ -160,7 +164,18 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       if (!policy || !isRenewable(policy, now)) {
         return state
       }
-      return replacePolicy(state, policy, renewPolicy(policy, now, renewalPremium(state, policy, now)))
+      const currentPreview = previewRenewal(policy, {
+        on: now,
+        settings: state.settings,
+        existingPolicies: countPoliciesInForce(state.policies, now, policy.id),
+      })
+      if (
+        action.agreedPremium &&
+        !renewalPreviewsMatch(action.agreedPremium, currentPreview)
+      ) {
+        return state
+      }
+      return replacePolicy(state, policy, renewPolicy(policy, now, currentPreview.premium))
     }
     case 'policy/adjusted': {
       const policy = state.policies.find((candidate) => candidate.id === action.policyId)
@@ -179,6 +194,22 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       ) {
         return state
       }
+      const locale = getMarket(state.settings.market).locale
+      if (
+        action.agreedPreview &&
+        !adjustmentPreviewsMatch(
+          action.agreedPreview,
+          previewAdjustment(policy, action.change, {
+            now,
+            settings: state.settings,
+            claims: state.claims,
+            existingPolicies: countPoliciesInForce(state.policies, now, policy.id),
+            locale,
+          }),
+        )
+      ) {
+        return state
+      }
       return replacePolicy(
         state,
         policy,
@@ -188,7 +219,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           settings: state.settings,
           claims: state.claims,
           existingPolicies: countPoliciesInForce(state.policies, now, policy.id),
-          locale: getMarket(state.settings.market).locale,
+          locale,
         }),
       )
     }

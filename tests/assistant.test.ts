@@ -80,6 +80,15 @@ describe('assistant', () => {
     })
   })
 
+  it('reads numeric incident dates in the US market format', () => {
+    const us = { ...one, settings: { ...one.settings, market: 'US' as const } }
+    const reply = talk(us, 'Make a claim', '03/20/2026')
+    expect(reply.conversation).toMatchObject({
+      step: 'description',
+      draft: { incidentDate: '2026-03-20' },
+    })
+  })
+
   it('uses the market number format without accepting malformed or ambiguous amounts', () => {
     const start = ['Make a claim', 'today', 'Someone hit the rear bumper in a car park.']
     const german = { ...one, settings: { ...one.settings, market: 'DE' as const } }

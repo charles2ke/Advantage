@@ -79,6 +79,18 @@ describe('findDate', () => {
     expect(findDate('on Sept 3, 2026')).toBe('2026-09-03')
   })
 
+  it('reads month-first numeric dates in the US locale', () => {
+    expect(findDate('on 05/20/2026', 'en-US')).toBe('2026-05-20')
+    expect(findDate('on 5-20-2026', 'en-US')).toBe('2026-05-20')
+  })
+
+  it('keeps ambiguous numeric dates locale-specific while year-first dates remain identical', () => {
+    expect(findDate('on 03/04/2026', 'en-US')).toBe('2026-03-04')
+    expect(findDate('on 03/04/2026', 'en-GB')).toBe('2026-04-03')
+    expect(findDate('on 2026-03-04', 'en-US')).toBe('2026-03-04')
+    expect(findDate('on 2026-03-04', 'en-GB')).toBe('2026-03-04')
+  })
+
   it('takes the first date in the text and ignores impossible ones', () => {
     expect(findDate('31/02/2026, then 2 March 2026 and 2026-04-01')).toBe('2026-03-02')
     expect(findDate('no dates here')).toBeUndefined()

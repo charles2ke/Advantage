@@ -27,17 +27,14 @@ function isoDate(year: number, month: number, day: number): string | undefined {
   return date.toISOString().slice(0, 10)
 }
 
-const datePatterns: { pattern: RegExp; read: (match: RegExpExecArray) => string | undefined }[] = [
-  {
-    // 2026-05-20, 2026/05/20
-    pattern: /\b(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\b/g,
-    read: (m) => isoDate(Number(m[1]), Number(m[2]), Number(m[3])),
-  },
-  {
-    // 20/05/2026, 20-05-2026, 20.05.2026 (day first, as written in the UK)
-    pattern: /\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\b/g,
-    read: (m) => isoDate(Number(m[3]), Number(m[2]), Number(m[1])),
-  },
+const unambiguousDatePattern = {
+  // 2026-05-20, 2026/05/20
+  pattern: /\b(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\b/g,
+  read: (match: RegExpExecArray) =>
+    isoDate(Number(match[1]), Number(match[2]), Number(match[3])),
+}
+
+const writtenDatePatterns: { pattern: RegExp; read: (match: RegExpExecArray) => string | undefined }[] = [
   {
     // 20 May 2026, 20th May, 2026
     pattern: new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+${monthPattern},?\\s+(\\d{4})\\b`, 'gi'),
@@ -53,7 +50,21 @@ const datePatterns: { pattern: RegExp; read: (match: RegExpExecArray) => string 
 ]
 
 /** The first date written in the text, as yyyy-mm-dd. */
-export function findDate(text: string): string | undefined {
+export function findDate(text: string, locale = 'en-GB'): string | undefined {
+  const numericPattern = locale.toLowerCase().startsWith('en-us')
+    ? {
+        // 05/20/2026, 05-20-2026, 05.20.2026 (month first, as written in the US)
+        pattern: /\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\b/g,
+        read: (match: RegExpExecArray) =>
+          isoDate(Number(match[3]), Number(match[1]), Number(match[2])),
+      }
+    : {
+        // 20/05/2026, 20-05-2026, 20.05.2026 (day first, as written in the UK)
+        pattern: /\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\b/g,
+        read: (match: RegExpExecArray) =>
+          isoDate(Number(match[3]), Number(match[2]), Number(match[1])),
+      }
+  const datePatterns = [unambiguousDatePattern, numericPattern, ...writtenDatePatterns]
   let found: { index: number; date: string } | undefined
   for (const { pattern, read } of datePatterns) {
     pattern.lastIndex = 0

@@ -288,6 +288,33 @@ function openPeriods(policy: Policy, on: Date): PolicyPeriod[] {
   return policyPeriods(policy).filter((period) => new Date(period.endDate) > on)
 }
 
+function periodCancellationBalance(
+  policy: Policy,
+  period: PolicyPeriod,
+  on: Date,
+  claims: Claim[],
+): number {
+  const end = new Date(period.endDate)
+  const premium = roundCurrency(premiumBetween(period, new Date(period.startDate), end))
+  const claimed = claimsInPeriod(policy, period, claims).length > 0
+  const earned = roundCurrency(
+    claimed
+      ? period.billing
+        ? period.billing.instalments.reduce((total, instalment) => total + instalment.amount, 0)
+        : premium
+      : premiumBetween(
+          period,
+          new Date(period.startDate),
+          on,
+          period.billing?.frequency === 'monthly',
+        ),
+  )
+  // Policies saved before instalments were recorded were paid for when they were bought.
+  const paid = period.billing ? amountPaid(period.billing) : premium
+  // Money already owed for a claimed period is still owed, but it is never paid back.
+  return roundCurrency(claimed ? Math.max(0, earned - paid) : earned - paid) + 0
+}
+
 /**
  * What the policyholder is owed (negative) or owes (positive) if the policy is
  * cancelled. Each period still running or yet to start is settled on its own:
@@ -299,27 +326,10 @@ export function cancellationBalance(policy: Policy, on: Date, claims: Claim[] = 
   if (policy.status === 'cancelled') {
     return 0
   }
-  const balance = openPeriods(policy, on).reduce((total, period) => {
-    const end = new Date(period.endDate)
-    const premium = roundCurrency(premiumBetween(period, new Date(period.startDate), end))
-    const claimed = claimsInPeriod(policy, period, claims).length > 0
-    const earned = roundCurrency(
-      claimed
-        ? period.billing
-          ? period.billing.instalments.reduce((total, instalment) => total + instalment.amount, 0)
-          : premium
-        : premiumBetween(
-            period,
-            new Date(period.startDate),
-            on,
-            period.billing?.frequency === 'monthly',
-          ),
-    )
-    // Policies saved before instalments were recorded were paid for when they were bought.
-    const paid = period.billing ? amountPaid(period.billing) : premium
-    // Money already owed for a claimed period is still owed, but it is never paid back.
-    return total + (claimed ? Math.max(0, earned - paid) : earned - paid)
-  }, 0)
+  const balance = openPeriods(policy, on).reduce(
+    (total, period) => total + periodCancellationBalance(policy, period, on, claims),
+    0,
+  )
   // Adding zero turns -0 into 0.
   return roundCurrency(balance) + 0
 }
@@ -343,15 +353,13 @@ export function cancelPolicy(
     return policy
   }
   const balance = agreedBalance ?? cancellationBalance(policy, on, claims)
-  const open = openPeriods(policy, on)
-  const last = open[open.length - 1]
   const periods = policyPeriods(policy).map((period) =>
     period.billing && new Date(period.endDate) > on
       ? {
           ...period,
           billing: closeBilling(
             period.billing,
-            period.endDate === last.endDate ? balance : 0,
+            periodCancellationBalance(policy, period, on, claims),
             period.startDate.slice(0, 10),
             on,
           ),

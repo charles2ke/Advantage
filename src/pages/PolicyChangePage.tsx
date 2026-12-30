@@ -12,6 +12,7 @@ import {
 } from '../domain/adjustments'
 import { getProduct } from '../domain/catalog'
 import { formatCurrency, formatDate, formatWholeCurrency } from '../domain/format'
+import { getMarket } from '../domain/markets'
 import { countPoliciesInForce, policyStatusOn } from '../domain/policies'
 import type { Policy } from '../domain/types'
 import { navigate } from '../router'
@@ -117,7 +118,7 @@ function ChangeForm({ policy }: { policy: Policy }) {
       now,
       state.claims,
       state.settings,
-      undefined,
+      getMarket(state.settings.market).locale,
       countPoliciesInForce(state.policies, now, policy.id),
     )
     setErrors(found)
@@ -129,6 +130,7 @@ function ChangeForm({ policy }: { policy: Policy }) {
       settings: state.settings,
       claims: state.claims,
       existingPolicies: countPoliciesInForce(state.policies, now, policy.id),
+      locale: getMarket(state.settings.market).locale,
     })
   }
 
@@ -152,7 +154,7 @@ function ChangeForm({ policy }: { policy: Policy }) {
         policyId: policy.id,
         change: draft,
         now: now.toISOString(),
-        ...(session ? { agreedPreview: latest } : {}),
+        agreedPreview: latest,
       })
       setDone(latest)
       setTopic(null)

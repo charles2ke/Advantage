@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { bundleOffers } from '../domain/advice'
 import { formatCurrency, formatDate, formatWholeCurrency } from '../domain/format'
 import { emptyPaymentMethod, isPaymentMethod, paymentFrequencyLabels } from '../domain/payments'
@@ -14,6 +14,8 @@ import type {
 } from '../domain/types'
 import { navigate } from '../router'
 import { newId, useApp } from '../state/AppContext'
+import type { AppAction } from '../state/appReducer'
+import { RemoteError } from '../state/remote'
 import { policyForQuote, savedApplicant } from '../state/selectors'
 import { AdditionalPeopleFields } from './AdditionalPeopleFields'
 import { AddressLookupField } from './AddressLookupField'
@@ -38,7 +40,7 @@ function defaultExcess(product: Product): number {
 }
 
 export function QuoteWizard({ product }: { product: Product }) {
-  const { state, dispatch } = useApp()
+  const { state, dispatch, dispatchAndWait, retryRefresh } = useApp()
   const [step, setStep] = useState(0)
   // Returning customers start with the details from their last quote or policy.
   const [applicant, setApplicant] = useState<Applicant>(
@@ -53,7 +55,16 @@ export function QuoteWizard({ product }: { product: Product }) {
   const [frequency, setFrequency] = useState<PaymentFrequency>('annual')
   const [paymentMethod, setPaymentMethod] = useState(emptyPaymentMethod)
   const [errors, setErrors] = useState<string[]>([])
+  const [submissionError, setSubmissionError] = useState<string | null>(null)
   const [quoteId, setQuoteId] = useState<string | null>(null)
+  const [pendingQuoteId, setPendingQuoteId] = useState<string | null>(null)
+  const [uncertainQuote, setUncertainQuote] = useState<Extract<
+    AppAction,
+    { type: 'quote/created' }
+  > | null>(null)
+  const [creating, setCreating] = useState(false)
+  const creatingRef = useRef(false)
+  const retryingRef = useRef(false)
 
   const existingPolicies = countPoliciesInForce(state.policies, new Date())
 
@@ -72,12 +83,14 @@ export function QuoteWizard({ product }: { product: Product }) {
   )
 
   const livePremium = useMemo(() => ratePremium(input, new Date(), state.settings), [input, state.settings])
-  const quote = state.quotes.find((candidate) => candidate.id === quoteId)
+  const quote = state.quotes.find((candidate) => candidate.id === (pendingQuoteId ?? quoteId))
   const policy = quote ? policyForQuote(state, quote.reference) : undefined
   const status = quote ? quoteStatus(quote, state.settings, new Date()) : undefined
+  const currentStep = pendingQuoteId && quote ? 2 : step
+  const awaitingQuote = pendingQuoteId !== null && !quote
 
   const offers =
-    step === 2 && quote
+    currentStep === 2 && quote
       ? bundleOffers({
           productId: product.id,
           applicant: quote.input.applicant,
@@ -118,16 +131,65 @@ export function QuoteWizard({ product }: { product: Product }) {
     }
   }
 
-  function generateQuote() {
+  function goToStep(next: number) {
+    if (pendingQuoteId && quote) {
+      setQuoteId(pendingQuoteId)
+      setPendingQuoteId(null)
+      setUncertainQuote(null)
+      creatingRef.current = false
+    }
+    setStep(next)
+  }
+
+  async function generateQuote() {
+    if (creatingRef.current || pendingQuoteId) {
+      return
+    }
     const found = validateQuoteInput(input, new Date(), state.settings)
     setErrors(found)
+    setSubmissionError(null)
     if (found.length > 0) {
       return
     }
     const id = newId()
-    dispatch({ type: 'quote/created', id, input, now: new Date().toISOString() })
-    setQuoteId(id)
-    setStep(2)
+    const action = { type: 'quote/created', id, input, now: new Date().toISOString() } as const
+    creatingRef.current = true
+    setCreating(true)
+    try {
+      await dispatchAndWait(action)
+      setPendingQuoteId(id)
+    } catch (reason) {
+      if (
+        reason instanceof RemoteError &&
+        (reason.status === 0 || reason.status === 408 || reason.status >= 500)
+      ) {
+        setUncertainQuote(action)
+        setPendingQuoteId(id)
+      } else {
+        creatingRef.current = false
+        setSubmissionError(
+          reason instanceof Error ? reason.message : 'Your quote could not be created. Try again.',
+        )
+      }
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  async function retryUncertainQuote() {
+    if (!uncertainQuote || retryingRef.current) return
+    retryingRef.current = true
+    setCreating(true)
+    try {
+      await dispatchAndWait(uncertainQuote)
+      setUncertainQuote(null)
+    } catch {
+      // The first request may still succeed, even if this retry was rejected.
+      await retryRefresh().catch(() => false)
+    } finally {
+      retryingRef.current = false
+      setCreating(false)
+    }
   }
 
   function buyPolicy() {
@@ -152,23 +214,25 @@ export function QuoteWizard({ product }: { product: Product }) {
 
   return (
     <div>
-      <ol className="steps" aria-label={`Step ${step + 1} of ${stepTitles.length}`}>
+      <ol className="steps" aria-label={`Step ${currentStep + 1} of ${stepTitles.length}`}>
         {stepTitles.map((title, index) => {
-          const done = index < step
+          const done = index < currentStep
           const label = `Step ${index + 1} of ${stepTitles.length}: ${title}`
           return (
             <li
               key={title}
               className={done ? 'steps__item steps__item--done' : 'steps__item'}
-              aria-current={index === step ? 'step' : undefined}
+              aria-current={index === currentStep ? 'step' : undefined}
             >
               {done && !policy ? (
                 <button
                   type="button"
                   className="steps__link"
+                  disabled={creating || awaitingQuote}
                   onClick={() => {
                     setErrors([])
-                    setStep(index)
+                    setSubmissionError(null)
+                    goToStep(index)
                   }}
                 >
                   <span aria-hidden="true">✓</span> {index + 1}. {title}
@@ -185,10 +249,14 @@ export function QuoteWizard({ product }: { product: Product }) {
       </ol>
 
       <ErrorSummary title="We need a few more details" errors={errors} />
+      <ErrorSummary
+        title="We could not create your quote"
+        errors={submissionError ? [submissionError] : []}
+      />
 
       <div className="grid grid--two">
         <div className="card">
-          {step === 0 && (
+          {currentStep === 0 && (
             <>
               <h2>About you</h2>
               {prefilled && (
@@ -244,9 +312,13 @@ export function QuoteWizard({ product }: { product: Product }) {
             </>
           )}
 
-          {step === 1 && (
+          {currentStep === 1 && (
             <>
               <h2>Choose your cover</h2>
+              <fieldset
+                disabled={creating || awaitingQuote}
+                style={{ border: 0, padding: 0, margin: 0 }}
+              >
               <div className="field">
                 <label htmlFor="sumInsured">{product.sumInsured.label}</label>
                 <input
@@ -325,24 +397,53 @@ export function QuoteWizard({ product }: { product: Product }) {
               </fieldset>
 
               <div className="button-row">
-                <button type="button" className="button" onClick={generateQuote}>
-                  See my price
+                <button type="button" className="button" onClick={() => void generateQuote()}>
+                  {creating ? 'Creating your quote…' : 'See my price'}
                 </button>
                 <button
                   type="button"
                   className="button button--secondary"
                   onClick={() => {
                     setErrors([])
+                    setSubmissionError(null)
                     setStep(0)
                   }}
                 >
                   Back
                 </button>
               </div>
+              </fieldset>
+              {awaitingQuote && (
+                <div className="alert alert--info" role="status">
+                  <p>
+                    {uncertainQuote
+                      ? 'We could not confirm whether your quote was created. Check for it or retry the same request.'
+                      : 'Your quote was saved, but its priced details are not yet available.'}
+                  </p>
+                  <button
+                    type="button"
+                    className="button button--secondary"
+                    disabled={creating}
+                    onClick={() => void retryRefresh()}
+                  >
+                    Retry loading quote
+                  </button>
+                  {uncertainQuote && (
+                    <button
+                      type="button"
+                      className="button button--secondary"
+                      disabled={creating}
+                      onClick={() => void retryUncertainQuote()}
+                    >
+                      Retry same quote request
+                    </button>
+                  )}
+                </div>
+              )}
             </>
           )}
 
-          {step === 2 && quote && (
+          {currentStep === 2 && quote && (
             <>
               <h2>Your quote is ready</h2>
               <p className="record__reference">
@@ -366,7 +467,7 @@ export function QuoteWizard({ product }: { product: Product }) {
                       : `${product.name} is not on sale at the moment, so this quote cannot be bought.`}
                   </div>
                   <div className="button-row">
-                    <button type="button" className="button" onClick={() => setStep(1)}>
+                    <button type="button" className="button" onClick={() => goToStep(1)}>
                       Get a new price
                     </button>
                   </div>
@@ -410,7 +511,7 @@ export function QuoteWizard({ product }: { product: Product }) {
                     <button
                       type="button"
                       className="button button--secondary"
-                      onClick={() => setStep(1)}
+                      onClick={() => goToStep(1)}
                     >
                       Change my cover
                     </button>
@@ -452,7 +553,7 @@ export function QuoteWizard({ product }: { product: Product }) {
         <aside className="card" aria-label="Price estimate">
           <h3>{product.name}</h3>
           <p className="field__help">{product.tagline}</p>
-          {step === 2 && quote ? (
+          {currentStep === 2 && quote ? (
             <ul className="summary">
               <li>
                 <span>{product.sumInsured.label}</span>

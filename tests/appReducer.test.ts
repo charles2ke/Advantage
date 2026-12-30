@@ -11,7 +11,9 @@ import {
 } from '../src/state/storage'
 import type { QuoteInput } from '../src/domain/types'
 import { notificationsOn } from '../src/domain/notifications'
-import { cancellationBalance } from '../src/domain/policies'
+import { getMarket } from '../src/domain/markets'
+import { previewAdjustment } from '../src/domain/adjustments'
+import { cancellationBalance, previewRenewal } from '../src/domain/policies'
 import { activeNotifications } from '../src/state/selectors'
 
 const now = '2026-01-01T00:00:00.000Z'
@@ -185,6 +187,39 @@ describe('appReducer', () => {
     ).toBe(state)
   })
 
+  it('rejects a renewal preview priced before another local settings change', () => {
+    const state = run(issued)
+    const now = new Date('2026-12-20T00:00:00.000Z')
+    const agreedPremium = previewRenewal(state.policies[0], {
+      on: now,
+      settings: state.settings,
+      existingPolicies: 0,
+    })
+    const changedElsewhere = appReducer(state, {
+      type: 'settings/updated',
+      settings: { ...state.settings, taxRate: 0.2 },
+    })
+    const action: AppAction = {
+      type: 'policy/renewed',
+      policyId: 'p1',
+      now: now.toISOString(),
+      agreedPremium,
+    }
+
+    expect(appReducer(changedElsewhere, action)).toBe(changedElsewhere)
+
+    const currentPreview = previewRenewal(changedElsewhere.policies[0], {
+      on: now,
+      settings: changedElsewhere.settings,
+      existingPolicies: 0,
+    })
+    const renewed = appReducer(changedElsewhere, {
+      ...action,
+      agreedPremium: currentPreview,
+    })
+    expect(renewed.policies[0].premium).toEqual(currentPreview.premium)
+  })
+
   it('records a claim against an existing policy and moves it through its lifecycle', () => {
     const state = run([
       { type: 'quote/created', id: 'q1', input: quoteInput, now },
@@ -273,6 +308,47 @@ describe('appReducer', () => {
     expect(after.policies[0].endorsements?.[0]).toMatchObject({ id: 'e1', previousTerms: { excess: 75 } })
     expect(appReducer(before, change(1))).toBe(before)
     expect(appReducer(before, change(75))).toBe(before)
+  })
+
+  it('rejects an adjustment preview priced before another local settings change', () => {
+    const state = run(issued)
+    const now = new Date('2026-02-01T00:00:00.000Z')
+    const change = { excess: 150 }
+    const locale = getMarket(state.settings.market).locale
+    const agreedPreview = previewAdjustment(state.policies[0], change, {
+      now,
+      settings: state.settings,
+      claims: state.claims,
+      existingPolicies: 0,
+      locale,
+    })
+    const changedElsewhere = appReducer(state, {
+      type: 'settings/updated',
+      settings: { ...state.settings, taxRate: 0.2 },
+    })
+    const action: AppAction = {
+      type: 'policy/adjusted',
+      id: 'e1',
+      policyId: 'p1',
+      change,
+      now: now.toISOString(),
+      agreedPreview,
+    }
+
+    expect(appReducer(changedElsewhere, action)).toBe(changedElsewhere)
+
+    const currentPreview = previewAdjustment(changedElsewhere.policies[0], change, {
+      now,
+      settings: changedElsewhere.settings,
+      claims: changedElsewhere.claims,
+      existingPolicies: 0,
+      locale: getMarket(changedElsewhere.settings.market).locale,
+    })
+    const adjusted = appReducer(changedElsewhere, {
+      ...action,
+      agreedPreview: currentPreview,
+    })
+    expect(adjusted.policies[0].endorsements?.[0].chargedAmount).toBe(currentPreview.amount)
   })
 
   it('records a payment once and keeps the payment method', () => {

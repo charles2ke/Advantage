@@ -5,7 +5,7 @@ import { emptyState, type AppState } from './storage'
 export interface AppContextValue {
   state: AppState
   dispatch: Dispatch<AppAction>
-  /** Waits for remote acknowledgement, or local persistence for a newly created claim. */
+  /** Waits for remote acknowledgement or for the local change to be persisted. */
   dispatchAndWait: (action: AppAction) => Promise<void>
   /** Error from refreshing remote records, if one needs retrying. */
   refreshError: string | null

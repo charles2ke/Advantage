@@ -13,6 +13,8 @@ import { NotificationsPage } from '../src/pages/NotificationsPage'
 import { MS_PER_DAY } from '../src/domain/dates'
 import { cancellationBalance } from '../src/domain/policies'
 import { previewAdjustment } from '../src/domain/adjustments'
+import { getProduct } from '../src/domain/catalog'
+import { QuoteWizard } from '../src/components/QuoteWizard'
 
 const remote = vi.hoisted(() => ({
   fetchState: vi.fn(),
@@ -292,6 +294,41 @@ afterEach(() => {
 })
 
 describe('remote records', () => {
+  it('reconciles an uncertain quote after a later remote refresh', async () => {
+    const user = userEvent.setup()
+    let serverState = emptyState
+    let fetches = 0
+    remote.fetchState.mockImplementation(async () => {
+      fetches += 1
+      return fetches < 3 ? emptyState : serverState
+    })
+    remote.sendAction.mockImplementation(async (_session: unknown, request: { json: typeof quoteInput & { id: string } }) => {
+      const { id, ...input } = request.json
+      serverState = appReducer(emptyState, {
+        type: 'quote/created', id, input, now: new Date().toISOString(),
+      })
+      throw new RemoteError(0, 'Connection lost')
+    })
+    render(
+      <RemoteAppProvider session={session} runInOrder={(request) => request()} onExpired={vi.fn()} onSignOut={vi.fn()} onProblem={vi.fn()}>
+        <QuoteWizard product={getProduct('auto')} />
+      </RemoteAppProvider>,
+    )
+    await user.type(await screen.findByLabelText('Full name'), quoteInput.applicant.fullName)
+    await user.type(screen.getByLabelText('Email address'), quoteInput.applicant.email)
+    await user.type(screen.getByLabelText('Date of birth'), quoteInput.applicant.dateOfBirth)
+    await user.type(screen.getByLabelText('Postcode'), quoteInput.applicant.postcode)
+    await user.click(screen.getByRole('button', { name: 'Continue to cover' }))
+    await user.selectOptions(screen.getByLabelText('How is the vehicle used?'), 'social')
+    await user.selectOptions(screen.getByLabelText('Claims in the last 5 years'), 'none')
+    await user.selectOptions(screen.getByLabelText('Overnight parking'), 'garage')
+    await user.click(screen.getByRole('button', { name: 'See my price' }))
+
+    await user.click(await screen.findByRole('button', { name: 'Retry loading quote' }))
+    expect(await screen.findByRole('heading', { name: 'Your quote is ready' })).toBeInTheDocument()
+    expect(remote.sendAction).toHaveBeenCalledTimes(1)
+  })
+
   it.each(['clock', 'claim'] as const)(
     'submits a server-approved cancellation despite a stale local %s',
     async (difference) => {

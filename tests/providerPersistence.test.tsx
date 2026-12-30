@@ -223,6 +223,33 @@ it('retains the claim draft and original file when local claim persistence fails
   expect(screen.getByTestId('retained-file')).toHaveTextContent('receipt.txt')
 })
 
+it('does not acknowledge a local non-claim change before it is persisted', async () => {
+  const user = userEvent.setup()
+  render(
+    <Providers>
+      <Harness />
+    </Providers>,
+  )
+  const originalSetItem = Storage.prototype.setItem
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+    if (key === STORAGE_KEY) throw new DOMException('Full', 'QuotaExceededError')
+    originalSetItem.call(this, key, value)
+  })
+
+  try {
+    await user.click(screen.getByRole('button', { name: 'Persist local acknowledgement' }))
+    await waitFor(() =>
+      expect(screen.getByTestId('local-acknowledgement')).toHaveTextContent(
+        /could not be saved/i,
+      ),
+    )
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}').dismissedNotifications)
+      .not.toContain('persisted-local-change')
+  } finally {
+    setItem.mockRestore()
+  }
+})
+
 it('waits for the post-auth encrypted save before switching to the server session', async () => {
   const user = userEvent.setup()
   let authenticate!: (session: {

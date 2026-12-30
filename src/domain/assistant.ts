@@ -62,14 +62,14 @@ export function greeting(brandName: string): AssistantReply {
 const policyLabel = (policy: Policy) => `${getProduct(policy.productId).name} ${policy.policyNumber}`
 
 /** Finds the date in an answer, including "today" and "yesterday". */
-function dateFrom(message: string, now: Date): string | undefined {
+function dateFrom(message: string, now: Date, locale: string): string | undefined {
   if (/\byesterday\b/i.test(message)) {
     return new Date(now.getTime() - MS_PER_DAY).toISOString().slice(0, 10)
   }
   if (/\btoday\b/i.test(message)) {
     return now.toISOString().slice(0, 10)
   }
-  return findDate(message)
+  return findDate(message, locale)
 }
 
 function askPolicy(records: AssistantRecords): AssistantReply {
@@ -147,7 +147,8 @@ function continueClaim(
         )
   }
   if (step === 'date') {
-    const incidentDate = dateFrom(message, now)
+    const locale = getMarket(records.settings.market).locale
+    const incidentDate = dateFrom(message, now, locale)
     if (!incidentDate) {
       return again('I need the full date, such as 14 March 2026.', ['Today', 'Yesterday'])
     }
