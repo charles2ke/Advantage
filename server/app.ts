@@ -943,19 +943,24 @@ export async function createApi(options: ApiOptions) {
         if (bytes.length !== attachment.size) {
           unprocessable([`${attachment.name} is not the size the claim says it is.`])
         }
-        await exclusive(async () => {
+        const { write, name } = await exclusive(async () => {
           revalidateSession(caller)
+          const current = findAttachment(caller, params)
+          if (bytes.length !== current.attachment.size) {
+            unprocessable([`${current.attachment.name} is not the size the claim says it is.`])
+          }
           const kept = bookState(caller.customerId).claims
             .flatMap((claim) => claim.attachments ?? [])
             .reduce((total, item) => total + (item.id ? item.size : 0), 0)
           if (kept > MAX_EVIDENCE_BYTES) {
             throw new HttpError(413, ['There is no room for more photos or documents.'])
           }
-          // Evidence cannot be swapped for something else once it has been handed in.
-          if (!(await evidence.add(key, bytes))) {
-            throw new HttpError(409, [`${attachment.name} has already been stored.`])
-          }
+          return { write: evidence.add(key, bytes), name: current.attachment.name }
         })
+        // Evidence cannot be swapped for something else once it has been handed in.
+        if (!(await write)) {
+          throw new HttpError(409, [`${name} has already been stored.`])
+        }
         return { status: 204 }
       },
     },

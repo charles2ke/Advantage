@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApiServer, type ApiOptions } from '../server/app'
-import { fileEvidenceStore } from '../server/evidence'
+import { fileEvidenceStore, memoryEvidenceStore } from '../server/evidence'
 import { webhookMailer, type Mail } from '../server/mail'
 import { fileStore, memoryStore } from '../server/store'
 import { MS_PER_DAY } from '../src/domain/dates'
@@ -202,6 +202,51 @@ describe('Customer accounts', () => {
     expect((await ana.call('DELETE', '/session')).status).toBe(204)
     pending.end(photo)
     expect(await answered).toBe(401)
+  })
+
+  it('does not block other writes while evidence is being stored', async () => {
+    const files = memoryEvidenceStore()
+    let release!: () => void
+    let started!: () => void
+    let bothStarted!: () => void
+    let count = 0
+    const waiting = new Promise<void>((resolve) => { release = resolve })
+    const writing = new Promise<void>((resolve) => { started = resolve })
+    const bothWriting = new Promise<void>((resolve) => { bothStarted = resolve })
+    const api = await start({
+      evidence: {
+        ...files,
+        async add(key, bytes) {
+          started()
+          if (++count === 2) bothStarted()
+          await waiting
+          return files.add(key, bytes)
+        },
+      },
+    })
+    const ana = await api.register('ana@example.com')
+    const ben = await api.register('ben@example.com')
+    const { policy } = await buy(ana.call)
+    await ana.call('POST', '/claims', claimOn(policy.policyNumber))
+    const path = '/claims/claim-1/evidence/photo-1'
+    const first = ana.call('PUT', path, photo)
+    await writing
+
+    try {
+      const quote = await Promise.race([
+        ben.call('POST', '/quotes', quoteRequest),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Quote was blocked by evidence')), 1000)),
+      ])
+      expect(quote.status).toBe(201)
+      const second = ana.call('PUT', path, new Uint8Array([9, 9, 9, 9]))
+      await bothWriting
+      release()
+      expect((await Promise.all([first, second])).map((result) => result.status).sort()).toEqual([204, 409])
+      expect([...(await ana.call('GET', path)).body]).toEqual([...photo])
+    } finally {
+      release()
+      await first
+    }
   })
 
   it('returns a stored file only with its owner’s credentials, and never replaces it', async () => {
