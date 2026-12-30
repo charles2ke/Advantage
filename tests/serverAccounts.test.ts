@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApiServer, type ApiOptions } from '../server/app'
 import { fileEvidenceStore, memoryEvidenceStore } from '../server/evidence'
 import { webhookMailer, type Mail } from '../server/mail'
-import { fileStore, memoryStore, readServerState } from '../server/store'
+import { fileStore, memoryStore, readServerState, type StateStore } from '../server/store'
 import { MS_PER_DAY } from '../src/domain/dates'
 import { appReducer } from '../src/state/appReducer'
 import { emptyState } from '../src/state/storage'
@@ -108,6 +108,83 @@ function claimOn(policyNumber: string) {
 }
 
 describe('Customer accounts', () => {
+  it('rejects new claims with attachment details but no evidence id', async () => {
+    const api = await start()
+    const ana = await api.register('ana@example.com')
+    const { policy } = await buy(ana.call)
+    const input = {
+      ...claimOn(policy.policyNumber),
+      attachments: [{
+        name: 'bumper.jpg',
+        type: 'image/jpeg',
+        size: photo.length,
+      }],
+    }
+
+    const created = await ana.call('POST', '/claims', input)
+    expect(created.status).toBe(422)
+    expect(created.body.errors).toContain('Each new attachment needs an id of its own.')
+  })
+
+  it('protects claim evidence during and after review', async () => {
+    const api = await start()
+    const ana = await api.register('ana@example.com')
+    const { policy } = await buy(ana.call)
+
+    const submitted = await ana.call('POST', '/claims', claimOn(policy.policyNumber))
+    expect(submitted.status).toBe(201)
+    const reference = submitted.body.claim.reference
+    expect((await ana.call('PUT', '/claims/claim-1/evidence/photo-1', photo)).status).toBe(204)
+
+    expect(
+      (await api.operator(
+        'POST',
+        `/claims/${reference}/advance?customer=${ana.id}`,
+        { status: 'in_review', note: 'Review started.' },
+      )).status,
+    ).toBe(200)
+    expect(
+      (await ana.call('DELETE', '/claims/claim-1/evidence/photo-1')).status,
+    ).toBe(409)
+
+    const removable = { ...claimOn(policy.policyNumber), id: 'claim-2', attachments: [{
+      id: 'photo-2',
+      name: 'second.jpg',
+      type: 'image/jpeg',
+      size: photo.length,
+    }] }
+    const created = await ana.call('POST', '/claims', removable)
+    expect(created.status).toBe(201)
+    expect((await ana.call('PUT', '/claims/claim-2/evidence/photo-2', photo)).status).toBe(204)
+    expect((await ana.call('DELETE', '/claims/claim-2/evidence/photo-2')).status).toBe(204)
+  })
+
+  it('does not advance claims until declared evidence is stored', async () => {
+    const api = await start()
+    const ana = await api.register('ana@example.com')
+    const { policy } = await buy(ana.call)
+    const created = await ana.call('POST', '/claims', claimOn(policy.policyNumber))
+    expect(created.status).toBe(201)
+    const reference = created.body.claim.reference
+
+    expect(
+      (await api.operator(
+        'POST',
+        `/claims/${reference}/advance?customer=${ana.id}`,
+        { status: 'in_review', note: 'Review started.' },
+      )).status,
+    ).toBe(409)
+
+    expect((await ana.call('PUT', '/claims/claim-1/evidence/photo-1', photo)).status).toBe(204)
+    expect(
+      (await api.operator(
+        'POST',
+        `/claims/${reference}/advance?customer=${ana.id}`,
+        { status: 'in_review', note: 'Review started.' },
+      )).status,
+    ).toBe(200)
+  })
+
   it('keeps each customer’s quotes, policies, claims and files from every other customer', async () => {
     const api = await start()
     const ana = await api.register('ana@example.com')
@@ -127,11 +204,20 @@ describe('Customer accounts', () => {
 
     // Knowing the identifiers does not help.
     const number = policy.policyNumber
+    const adjustmentPreview = await ben.call(
+      'POST',
+      `/policies/${number}/adjustments/preview`,
+      { excess: 1000 },
+    )
     const attempts: [string, string, unknown?][] = [
       ['GET', `/policies/${number}`],
       ['POST', `/policies/${number}/cancel`],
       ['POST', `/policies/${number}/renew`],
-      ['POST', `/policies/${number}/adjustments`, { excess: 1000 }],
+      [
+        'POST',
+        `/policies/${number}/adjustments`,
+        { excess: 1000, agreedPreview: adjustmentPreview.body.preview },
+      ],
       ['POST', `/policies/${number}/adjustments/preview`, { excess: 1000 }],
       ['POST', `/policies/${number}/payments`, { instalmentId: '2026-03-01-1' }],
       ['PUT', `/policies/${number}/payment-method`, { type: 'card', lastFour: '4242' }],
@@ -164,10 +250,22 @@ describe('Customer accounts', () => {
     const customer = await api.register('ana@example.com')
     const { policy } = await buy(customer.call)
     const path = `/policies/${policy.policyNumber}/adjustments`
+    const [lower, higher] = await Promise.all([
+      customer.call('POST', `${path}/preview`, { sumInsured: 25000 }),
+      customer.call('POST', `${path}/preview`, { sumInsured: 30000 }),
+    ])
 
     const results = await Promise.all([
-      customer.call('POST', path, { id: 'same-change', sumInsured: 25000 }),
-      customer.call('POST', path, { id: 'same-change', sumInsured: 30000 }),
+      customer.call('POST', path, {
+        id: 'same-change',
+        sumInsured: 25000,
+        agreedPreview: lower.body.preview,
+      }),
+      customer.call('POST', path, {
+        id: 'same-change',
+        sumInsured: 30000,
+        agreedPreview: higher.body.preview,
+      }),
     ])
     expect(results.map((result) => result.status).sort()).toEqual([200, 409])
     const saved = (await customer.call('GET', `/policies/${policy.policyNumber}`)).body.policy
@@ -474,6 +572,7 @@ describe('Customer accounts', () => {
     const ana = await api.register('ana@example.com')
     const { policy } = await buy(ana.call)
     const { claim } = (await ana.call('POST', '/claims', claimOn(policy.policyNumber))).body
+    expect((await ana.call('PUT', '/claims/claim-1/evidence/photo-1', photo)).status).toBe(204)
 
     const { customers } = (await api.operator('GET', '/customers')).body
     expect(customers).toEqual([
@@ -582,6 +681,67 @@ describe('Customer accounts', () => {
 })
 
 describe('Mid-term changes and payments', () => {
+  it('rechecks an agreed effective date when a queued change executes', async () => {
+    const savedStore = memoryStore()
+    let blockNextSave = false
+    let releaseSave!: () => void
+    let markSaveStarted!: () => void
+    const saveGate = new Promise<void>((resolve) => {
+      releaseSave = resolve
+    })
+    const saveStarted = new Promise<void>((resolve) => {
+      markSaveStarted = resolve
+    })
+    const store: StateStore = {
+      load: () => savedStore.load(),
+      async save(state) {
+        if (blockNextSave) {
+          blockNextSave = false
+          markSaveStarted()
+          await saveGate
+        }
+        await savedStore.save(state)
+      },
+    }
+    clock = new Date('2026-03-01T23:59:30.000Z')
+    const api = await start({ store })
+    const { call } = await api.register('queued@example.com')
+    const { policy } = await buy(call)
+    const path = `/policies/${policy.policyNumber}/adjustments`
+    const change = { sumInsured: 30000 }
+    const previewResponse = await call('POST', `${path}/preview`, change)
+    expect(previewResponse.status).toBe(200)
+    const { preview } = previewResponse.body
+    expect(preview.effectiveDate).toBe('2026-03-02T00:00:00.000Z')
+    const settings = (await api.operator('GET', '/settings')).body.settings
+
+    blockNextSave = true
+    const settingsUpdate = api.operator('PUT', '/settings', {
+      ...settings,
+      brandName: 'Queue barrier',
+    })
+    await saveStarted
+    const adjustment = call('POST', path, {
+      id: 'queued-change',
+      ...change,
+      agreedPreview: preview,
+    })
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      clock = new Date('2026-03-02T00:01:00.000Z')
+    } finally {
+      releaseSave()
+    }
+
+    expect((await settingsUpdate).status).toBe(200)
+    const refused = await adjustment
+    expect(refused.status).toBe(422)
+    expect(refused.body.errors[0]).toMatch(/preview no longer matches/i)
+    const unchanged = (await call('GET', `/policies/${policy.policyNumber}`)).body.policy
+    expect(unchanged.sumInsured).toBe(20000)
+    expect(unchanged.endorsements).toBeUndefined()
+  })
+
   it('previews a change without making it, then makes it', async () => {
     const api = await start()
     const { policy } = await buy((await api.register('ana@example.com')).call)
@@ -596,13 +756,22 @@ describe('Mid-term changes and payments', () => {
     expect(preview.effectiveDate).toBe('2026-06-02T00:00:00.000Z')
     expect((await call('GET', `/policies/${policy.policyNumber}`)).body.policy.sumInsured).toBe(20000)
 
-    const changed = (await call('POST', path, { id: 'change-1', ...change })).body.policy
+    expect((await call('POST', path, { id: 'without-preview', ...change })).status).toBe(422)
+    const changed = (
+      await call('POST', path, { id: 'change-1', ...change, agreedPreview: preview })
+    ).body.policy
     expect(changed.sumInsured).toBe(30000)
     expect(changed.endorsements).toHaveLength(1)
     expect(changed.endorsements[0]).toMatchObject({ id: 'change-1', adjustment: preview.adjustment })
     expect(changed.endorsements[0].chargedAmount).toBe(preview.amount)
     expect(
-      (await call('POST', path, { id: 'change-2', ...change, agreedAmount: preview.amount + 100 })).status,
+      (
+        await call('POST', path, {
+          id: 'change-2',
+          ...change,
+          agreedPreview: { ...preview, amount: preview.amount + 100 },
+        })
+      ).status,
     ).toBe(422)
 
     expect((await call('POST', path, { sumInsured: 1 })).status).toBe(422)

@@ -17,6 +17,32 @@ import {
 } from './remote'
 import { emptyState, type AppState } from './storage'
 
+function uncertainClaimMatches(
+  action: Extract<AppAction, { type: 'claim/created' }>,
+  claim: AppState['claims'][number],
+): boolean {
+  if (
+    claim.id !== action.id ||
+    claim.policyNumber !== action.input.policyNumber ||
+    claim.incidentDate !== action.input.incidentDate ||
+    claim.description !== action.input.description.trim() ||
+    claim.amountClaimed !== action.input.amountClaimed
+  ) {
+    return false
+  }
+  const expected = action.input.attachments ?? []
+  const actual = claim.attachments ?? []
+  if (actual.length !== expected.length) return false
+  return expected.every((attachment, index) => {
+    const saved = actual[index]
+    return !!saved &&
+      saved.id === attachment.id &&
+      saved.name === attachment.name &&
+      saved.type === attachment.type &&
+      saved.size === attachment.size
+  })
+}
+
 interface RemoteAppProviderProps {
   session: RemoteSession
   /** Requests run one after another, in the order the changes were made. */
@@ -127,12 +153,14 @@ export function RemoteAppProvider({
       return runInOrder(async () => {
         let failed = false
         let completed = false
+        let requestError: unknown = null
+        let reconciledClaim = false
         try {
           await request()
           completed = true
         } catch (error) {
           failed = true
-          throw error
+          requestError = error
         } finally {
           let refreshed = false
           let adoptFetchedState = false
@@ -171,6 +199,22 @@ export function RemoteAppProvider({
             try {
               next = await fetchState(session)
               refreshed = true
+              if (
+                failed &&
+                requestError instanceof RemoteError &&
+                requestError.status === 0 &&
+                action?.type === 'claim/created' &&
+                next?.claims.some((claim) => uncertainClaimMatches(action, claim))
+              ) {
+                reconciledClaim = true
+                completed = true
+                failed = false
+                confirmed.current = next
+                acknowledgedState.current = next
+                authorityPending.current = false
+                setRefreshError(null)
+                adoptFetchedState = true
+              }
               if (completed && next) {
                 for (const id of pendingQuotes.current) {
                   if (next.quotes.some((quote) => quote.id === id)) {
@@ -245,6 +289,9 @@ export function RemoteAppProvider({
             }
           }
         }
+        if (requestError && !reconciledClaim) {
+          throw requestError
+        }
       })
     },
     [runInOrder, session, show],
@@ -317,7 +364,10 @@ export function RemoteAppProvider({
 
   const enqueueAction = useCallback(
     (action: AppAction): Promise<void> | undefined => {
-      if (authorityPending.current || waiting.current > 0) {
+      if (authorityPending.current) {
+        return undefined
+      }
+      if (waiting.current > 0 && action.type !== 'notifications/dismissed') {
         return undefined
       }
       const before = shown.current
@@ -376,9 +426,11 @@ export function RemoteAppProvider({
       const pending = enqueueAction(action)
       if (pending) {
         void pending.catch(report)
+      } else {
+        onProblem('This change was not submitted. Refresh your records and try again.')
       }
     },
-    [enqueueAction, report],
+    [enqueueAction, onProblem, report],
   )
 
   const appValue = useMemo<AppContextValue>(

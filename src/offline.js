@@ -6,13 +6,17 @@
 const VERSION = '__VERSION__'
 const FILES = __FILES__
 
-const PREFIX = 'advantage-site-'
+const here = self.registration.scope
+// CacheStorage is shared by every service worker on this origin. Keep each deployed app path in
+// its own namespace so activating one installation cannot evict another installation's files.
+const scopePath = encodeURIComponent(new URL(here).pathname)
+const PREFIX = `advantage-site-${scopePath.length}:${scopePath}:`
 const CACHE = PREFIX + VERSION
 /** How long a page waits for a weak connection before the kept copy is shown. */
 const PATIENCE_MS = 3000
 
-const here = self.registration.scope
 const kept = new Set(FILES.map((file) => new URL(file, here).href))
+const indexPage = new URL('index.html', here).href
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -58,7 +62,7 @@ self.addEventListener('fetch', (event) => {
     return
   }
   const url = request.url.split(/[?#]/)[0]
-  if (request.mode === 'navigate' && url === here) {
+  if (request.mode === 'navigate' && (url === here || url === indexPage)) {
     event.respondWith(openPage(request))
   } else if (kept.has(url)) {
     event.respondWith(keptCopy(url).then((copy) => copy ?? fetch(request)))

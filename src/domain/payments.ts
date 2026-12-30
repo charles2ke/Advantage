@@ -158,7 +158,14 @@ export function adjustBilling(
             !instalment.paidAt &&
             startOfDay(new Date(instalment.dueDate)) >= startOfDay(effectiveDate),
         )
-      : []
+      : due < 0
+        ? billing.instalments.filter(
+            (instalment) =>
+              !instalment.paidAt &&
+              instalment.amount > 0 &&
+              instalment.description === 'Mid-term change',
+          )
+        : []
   let left = due
   const changed = new Map<Instalment, Instalment>()
   remaining.forEach((instalment, index) => {

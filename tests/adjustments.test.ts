@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
+  adjustmentPreviewsMatch,
   adjustPolicy,
   previewAdjustment,
   validateAdjustment,
   type PolicyAdjustment,
 } from '../src/domain/adjustments'
 import { createClaim, settlementAmount, validateClaimInput } from '../src/domain/claims'
-import { amountPaid, describePaymentPlan, payInstalment, policyInstalments } from '../src/domain/payments'
+import { adjustBilling, amountPaid, describePaymentPlan, payInstalment, policyInstalments } from '../src/domain/payments'
 import { coverTerms, latestPeriod, policyPeriods } from '../src/domain/periods'
 import { cancellationBalance, cancellationRefund, issuePolicy, renewPolicy } from '../src/domain/policies'
 import { createQuote, ratePremium } from '../src/domain/rating'
@@ -96,6 +97,59 @@ const claimOn = (incidentDate: string, amountClaimed: number, policy: Policy) =>
   )
 
 describe('pricing a change', () => {
+  it('offsets an annual reduction against unpaid change charges before refunding', () => {
+    const original = issue().billing!
+    const effectiveDate = new Date('2026-07-02T00:00:00.000Z')
+    const upgrade = adjustBilling(original, 50, { id: 'up', now, effectiveDate })
+    const matched = adjustBilling(upgrade, -50, { id: 'down', now, effectiveDate })
+    expect(matched.instalments).toEqual(original.instalments)
+
+    const reduced = adjustBilling(upgrade, -70, { id: 'down-more', now, effectiveDate })
+    expect(reduced.instalments).toHaveLength(original.instalments.length + 1)
+    expect(reduced.instalments.at(-1)).toMatchObject({
+      amount: -20,
+      description: 'Refund for mid-term change',
+      paidAt: now.toISOString(),
+    })
+  })
+
+  it('compares the complete preview regardless of object property order', () => {
+    const preview = previewAdjustment(issue(), more, options())
+    const reordered = {
+      ...preview,
+      newPremium: Object.fromEntries(
+        Object.entries(preview.newPremium).reverse(),
+      ) as typeof preview.newPremium,
+    }
+
+    expect(adjustmentPreviewsMatch(preview, reordered)).toBe(true)
+    expect(
+      adjustmentPreviewsMatch(preview, {
+        ...reordered,
+        effectiveDate: '2026-07-03T00:00:00.000Z',
+      }),
+    ).toBe(false)
+  })
+
+  it('binds the full terms of every future period, even when the amount is unchanged', () => {
+    const december = new Date('2026-12-20T00:00:00.000Z')
+    const renewed = renewPolicy(issue(), december)
+    const preview = previewAdjustment(renewed, more, { ...options(), now: december })
+    const alteredFutureTerms = {
+      ...preview,
+      periods: preview.periods.map((period, index) =>
+        index === 1
+          ? { ...period, before: { ...period.before, excess: period.before.excess + 1 } }
+          : period,
+      ),
+    }
+
+    expect(preview.periods).toHaveLength(2)
+    expect(preview.periods.map((period) => period.after.sumInsured)).toEqual([400000, 400000])
+    expect(alteredFutureTerms.amount).toBe(preview.amount)
+    expect(adjustmentPreviewsMatch(preview, alteredFutureTerms)).toBe(false)
+  })
+
   it('charges the re-rated difference for the days left', () => {
     const preview = previewAdjustment(issue(), more, options())
     const rerated = ratePremium({ ...input, ...more }, start, defaultSettings)
@@ -200,12 +254,10 @@ describe('making a change', () => {
   it('changes the upcoming period as well after an early renewal', () => {
     const december = new Date('2026-12-20T00:00:00.000Z')
     const renewed = renewPolicy(issue(), december)
-    const preview = previewAdjustment(renewed, more, { ...options(), now: december })
     const changed = adjustPolicy(renewed, more, {
       ...options(),
       now: december,
       id: 'e1',
-      agreedAmount: preview.amount,
     })
     expect(policyPeriods(changed).map((period) => period.sumInsured)).toEqual([400000, 400000])
     expect(changed.endorsements?.[0].effectiveDate).toBe('2027-01-01T00:00:00.000Z')

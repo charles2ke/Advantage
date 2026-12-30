@@ -234,11 +234,14 @@ export function AppProvider({
     return () => onPrepareToLeave?.(null)
   }, [onPrepareToLeave, prepareToLeave])
 
-  const replaceAndSave = useCallback(async (next: AppState) => {
+  const replaceAndSave = useCallback(async (
+    next: AppState,
+    options?: { discardUnreadable?: boolean },
+  ) => {
     const key = dataKey.current
     let saved = false
     if (status === 'open') {
-      saved = saveState(next)
+      saved = saveState(next, undefined, options)
     } else if (status === 'unlocked' && key) {
       await saving.current
       saved = await enqueueSave(next, key)
@@ -431,9 +434,7 @@ export function AppProvider({
         const created = await createAccountKeys(name, password)
         const current = stateRef.current
         const sealed = await encryptState(current, created.dataKey)
-        const accountToStore = isEvidenceSupported()
-          ? { ...created.account, evidenceEncryptionPending: true as const }
-          : created.account
+        const accountToStore = { ...created.account, evidenceEncryptionPending: true as const }
         // Another tab may have created an account while the password key was being derived.
         if (accountRef.current || loadAccount(storage)) {
           throw new VaultError(
@@ -461,9 +462,6 @@ export function AppProvider({
         setUnlocked(true)
         setNewRecoveryKey(created.recoveryKey)
         setSaveFailed(false)
-        if (!isEvidenceSupported()) {
-          return true
-        }
         try {
           const complete = await encryptAllEvidence(created.dataKey, () =>
             isEvidenceKeyCurrent(created.dataKey, accountToStore, generation),

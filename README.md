@@ -345,11 +345,11 @@ monitoring are in place.
 | `GET /api/policies/:policyNumber` | any | A policy and its claims |
 | `POST /api/policies/:policyNumber/cancel/preview`, `.../renew/preview` | any | Preview the cancellation balance or complete renewal terms and price |
 | `POST /api/policies/:policyNumber/cancel`, `.../renew` | any | Cancel with `{ "agreedBalance" }`, or renew with `{ "agreedPremium": <renewal preview> }` |
-| `POST /api/policies/:policyNumber/adjustments/preview`, `.../adjustments` | any | Price a change to a policy, or make it |
+| `POST /api/policies/:policyNumber/adjustments/preview`, `.../adjustments` | any | Preview a change, or confirm it with `{ "agreedPreview": <adjustment preview> }` |
 | `POST /api/policies/:policyNumber/payments`, `PUT .../payment-method` | any | Record a payment, or set the payment method |
 | `GET /api/notifications`, `POST /api/notifications/dismiss` | any | List reminders, or dismiss them |
 | `PUT /api/claims/:id/evidence/:attachmentId`, `GET` | any | Store or download a claim's photo or document |
-| `DELETE /api/claims/:id/evidence/:attachmentId` | customer | Release an attachment and delete its file; safe to repeat |
+| `DELETE /api/claims/:id/evidence/:attachmentId` | customer | Release an attachment before review and delete its file; cleanup is safe to repeat |
 | `GET /api/claims?status=`, `POST /api/claims` | any | List claims (`all`, `open`, `settled`, `declined`), or make a claim |
 | `POST /api/claims/:reference/advance` | operator | Move a claim on, with `{ "status", "note" }` |
 | `GET /api/settings` | any | Read the platform settings |
@@ -362,6 +362,10 @@ returns 422 if the balance, full premium breakdown (including monthly loading an
 frequency), dates or insured terms have changed. Preview again and ask the customer to confirm the
 updated result. Renewal uses the server's execution time for the new term; for an already-lapsed
 policy, differences within the same displayed calendar day do not invalidate the confirmation.
+Policy adjustments follow the same agreement rule: the full preview, including each affected
+period's before/after terms and premium, effective date and total amount, must still match when the
+change is confirmed. The adjustment time is taken inside the serialized mutation, not before it
+waits in the queue.
 
 Errors are returned as `{ "errors": [...] }` with the messages the app shows: 400 for a malformed
 request, 401 without a valid token, 403 for something only the operator can do, 404 for an unknown record, 409 when the platform rules refuse a

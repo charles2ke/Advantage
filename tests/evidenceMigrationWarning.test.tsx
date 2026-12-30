@@ -3,6 +3,7 @@ import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { App } from '../src/App'
+import { useAccount } from '../src/state/AccountContext'
 import { AppProvider } from '../src/state/AppProvider'
 import { emptyState } from '../src/state/storage'
 import { clearEvidence, readEvidence, saveEvidence } from '../src/state/evidence'
@@ -17,6 +18,15 @@ import {
 const password = 'correct horse battery'
 
 beforeEach(clearEvidence)
+
+function CreateAccountControl({ onResult }: { onResult: (result: boolean) => void }) {
+  const { createAccount } = useAccount()
+  return (
+    <button onClick={() => void createAccount('Sam', password).then(onResult)}>
+      Create account
+    </button>
+  )
+}
 
 afterEach(() => {
   cleanup()
@@ -49,7 +59,9 @@ it('keeps the account-scoped evidence encryption warning across remount and unlo
     first.unmount()
 
     render(tree())
-    expect(screen.getByText(/Some claim files are still stored without encryption/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/Some claim files are still stored without encryption/),
+    ).toBeInTheDocument()
     const user = userEvent.setup()
     await user.type(screen.getByLabelText('Password'), password)
     await user.click(screen.getByRole('button', { name: 'Unlock' }))
@@ -58,6 +70,41 @@ it('keeps the account-scoped evidence encryption warning across remount and unlo
 
     expect(screen.getByText(/Some claim files are still stored without encryption/)).toBeInTheDocument()
     expect(JSON.parse(localStorage.getItem(ACCOUNT_KEY)!).evidenceEncryptionPending).toBe(true)
+  } finally {
+    Object.defineProperty(globalThis, 'indexedDB', {
+      configurable: true,
+      value: originalIndexedDB,
+    })
+  }
+})
+
+it('marks evidence encryption incomplete when IndexedDB is unavailable during account creation', async () => {
+  await saveEvidence('legacy-file', new Blob(['private evidence']), null)
+  const originalIndexedDB = globalThis.indexedDB
+  Object.defineProperty(globalThis, 'indexedDB', {
+    configurable: true,
+    value: undefined,
+  })
+  try {
+    let result: boolean | undefined
+    const user = userEvent.setup()
+    render(
+      <AppProvider>
+        <App />
+        <CreateAccountControl onResult={(created) => (result = created)} />
+      </AppProvider>,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Create account' }))
+    await vi.waitFor(() => expect(result).toBe(false))
+    expect(screen.getByText(/Some claim files are still stored without encryption/)).toBeInTheDocument()
+    expect(loadAccount(localStorage)?.evidenceEncryptionPending).toBe(true)
+
+    Object.defineProperty(globalThis, 'indexedDB', {
+      configurable: true,
+      value: originalIndexedDB,
+    })
+    expect(await (await readEvidence('legacy-file', '', null))?.text()).toBe('private evidence')
   } finally {
     Object.defineProperty(globalThis, 'indexedDB', {
       configurable: true,

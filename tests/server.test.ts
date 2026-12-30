@@ -408,9 +408,16 @@ describe('API server', () => {
     expect(error).toContain('25.000')
     expect(error).not.toContain('£25,000')
 
+    const change = { sumInsured: 10000 }
+    const validPreview = await api.call(
+      `/api/policies/${policy.policyNumber}/adjustments/preview`,
+      post(change),
+    )
+    expect(validPreview.status).toBe(200)
+    const { preview: agreedPreview } = await validPreview.json()
     const applied = await api.call(
       `/api/policies/${policy.policyNumber}/adjustments`,
-      post({ sumInsured: 10000 }),
+      post({ ...change, agreedPreview }),
     )
     expect(applied.status).toBe(200)
     const [endorsement] = (await applied.json()).policy.endorsements

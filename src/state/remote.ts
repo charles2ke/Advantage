@@ -91,15 +91,16 @@ interface RemoteRequest {
   path: string
   json?: unknown
   file?: Blob
+  transfer?: boolean
 }
 
 /** Sends a request and returns the answer, turning every failure into a RemoteError. */
 async function send(
   server: { url: string; token?: string },
-  { method, path, json, file }: RemoteRequest,
+  { method, path, json, file, transfer }: RemoteRequest,
 ): Promise<Response> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), file ? FILE_TIMEOUT_MS : TIMEOUT_MS)
+  const timer = setTimeout(() => controller.abort(), file || transfer ? FILE_TIMEOUT_MS : TIMEOUT_MS)
   let response: Response
   try {
     const answer = await fetch(`${server.url}/api${path}`, {
@@ -348,7 +349,7 @@ export function requestForAction(
         json: {
           ...action.change,
           id: action.id,
-          ...(action.agreedAmount === undefined ? {} : { agreedAmount: action.agreedAmount }),
+          ...(action.agreedPreview === undefined ? {} : { agreedPreview: action.agreedPreview }),
         },
       }
     case 'policy/payment-method-set':
@@ -407,7 +408,7 @@ export async function downloadEvidence(
     return null
   }
   try {
-    const response = await send(session, { method: 'GET', path: evidencePath(claimId, id) })
+    const response = await send(session, { method: 'GET', path: evidencePath(claimId, id), transfer: true })
     return new Blob([await response.arrayBuffer()], { type })
   } catch (error) {
     if (error instanceof RemoteError && error.status === 404) {

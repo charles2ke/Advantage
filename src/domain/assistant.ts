@@ -3,6 +3,7 @@ import { findDate } from './claimEvidence'
 import { claimStatusLabels, validateClaimInput, type ClaimInput } from './claims'
 import { MS_PER_DAY } from './dates'
 import { formatCurrency, formatDate } from './format'
+import { getMarket } from './markets'
 import { instalmentStatus, outstandingInstalments, policyInstalments } from './payments'
 import { isRenewable, policyStatusOn } from './policies'
 import { isProductEnabled, type PlatformSettings } from './settings'
@@ -108,6 +109,21 @@ function problem(draft: ClaimDraft, records: AssistantRecords, now: Date): strin
   )[0]
 }
 
+function claimAmount(message: string, locale: string): string | undefined {
+  const parts = new Intl.NumberFormat(locale).formatToParts(1234.5)
+  const group = parts.find((part) => part.type === 'group')?.value ?? ','
+  const decimal = parts.find((part) => part.type === 'decimal')?.value ?? '.'
+  const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const groupPattern = /\s/u.test(group) ? '[ \\u00a0\\u202f]' : escape(group)
+  const decimalPattern = escape(decimal)
+  const number = message.trim().replace(/^£\s*|\s*£$/, '')
+  if (!new RegExp(`^(?:\\d+|\\d{1,3}(?:${groupPattern}\\d{3})+)(?:${decimalPattern}\\d{1,2})?$`, 'u').test(number)) {
+    return undefined
+  }
+  const normalized = number.replace(new RegExp(groupPattern, 'gu'), '').replace(decimal, '.')
+  return normalized
+}
+
 function continueClaim(
   { step, draft }: Conversation,
   message: string,
@@ -152,9 +168,10 @@ function continueClaim(
           conversation: { step: 'amount', draft: next },
         })
   }
-  const amount = message.replace(/,/g, '').match(/-?\d+(\.\d{1,2})?/)?.[0]
+  const locale = getMarket(records.settings.market).locale
+  const amount = claimAmount(message, locale)
   if (!amount) {
-    return again('I need a number, such as 450.')
+    return again(`I need an amount in the local number format, such as ${new Intl.NumberFormat(locale).format(1250.5)}.`)
   }
   const claim = { ...draft, amountClaimed: amount }
   const error = Number(amount) > 0 ? problem(claim, records, now) : 'Enter the amount you are claiming.'

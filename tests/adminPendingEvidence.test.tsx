@@ -94,6 +94,50 @@ it.each(['restore', 'clear'] as const)(
   },
 )
 
+it.each(['same', 'different'] as const)(
+  'preserves unreadable data and claim files when clearing fails with a %s recovery copy',
+  async (copy) => {
+    const user = userEvent.setup()
+    const original = '{"private":'
+    const recovery = copy === 'same' ? original : '{"other":'
+    localStorage.setItem(STORAGE_KEY, original)
+    localStorage.setItem(UNREADABLE_STORAGE_KEY, recovery)
+    const keepOnly = vi.fn(async () => undefined)
+    const originalSetItem = Storage.prototype.setItem
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === STORAGE_KEY) {
+        throw new DOMException('Full', 'QuotaExceededError')
+      }
+      originalSetItem.call(this, key, value)
+    })
+    try {
+      render(
+        <AppProvider>
+          <EvidenceContext.Provider value={{ save: async () => undefined, read: async () => null, keepOnly }}>
+            <PendingEvidenceProvider scope="test">
+              <AdminPage />
+            </PendingEvidenceProvider>
+          </EvidenceContext.Provider>
+        </AppProvider>,
+      )
+      await user.click(screen.getByRole('button', { name: 'Clear all data' }))
+      await user.click(screen.getByRole('button', { name: 'Yes, clear all data' }))
+      expect(await screen.findByText(/data could not be saved as cleared/i)).toBeInTheDocument()
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(original)
+      expect(localStorage.getItem(UNREADABLE_STORAGE_KEY)).toBe(recovery)
+      expect(keepOnly).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: 'Yes, clear all data' })).toBeEnabled()
+      setItem.mockRestore()
+      await user.click(screen.getByRole('button', { name: 'Yes, clear all data' }))
+      await waitFor(() => expect(keepOnly).toHaveBeenCalledOnce())
+      expect(localStorage.getItem(STORAGE_KEY)).not.toBe(original)
+      expect(localStorage.getItem(UNREADABLE_STORAGE_KEY)).toBeNull()
+    } finally {
+      setItem.mockRestore()
+    }
+  },
+)
+
 it('holds the replacement guard until claim-file cleanup finishes', async () => {
   const user = userEvent.setup()
   let finishCleanup!: () => void

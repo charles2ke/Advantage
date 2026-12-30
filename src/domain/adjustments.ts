@@ -9,6 +9,7 @@ import { ratePremium, roundCurrency, validateAdditionalPeople } from './rating'
 import { postcodeError, type PlatformSettings } from './settings'
 import type {
   Claim,
+  CoverTerms,
   Endorsement,
   EndorsementChange,
   NamedPerson,
@@ -33,6 +34,15 @@ export interface AdjustmentPreview {
   /** First day the new terms apply to. */
   effectiveDate: string
   changes: EndorsementChange[]
+  /** Full before/after terms for every period the change affects. */
+  periods: {
+    startDate: string
+    endDate: string
+    effectiveDate: string
+    changes: EndorsementChange[]
+    before: CoverTerms
+    after: CoverTerms
+  }[]
   /** Yearly premium before and after the change. */
   currentPremium: PremiumBreakdown
   newPremium: PremiumBreakdown
@@ -42,6 +52,63 @@ export interface AdjustmentPreview {
   amount: number
   /** A reduction is not refunded once a claim has been made in the period. */
   refundWithheld: boolean
+}
+
+function termsSnapshot(period: PolicyPeriod): CoverTerms {
+  const terms = coverTerms(period)
+  return {
+    ...terms,
+    holder: { ...terms.holder },
+    coverageIds: [...terms.coverageIds],
+    riskAnswers: { ...terms.riskAnswers },
+    ...(terms.additionalPeople
+      ? { additionalPeople: terms.additionalPeople.map((person) => ({ ...person })) }
+      : {}),
+    premium: { ...terms.premium },
+  }
+}
+
+/** Compares the exact preview a customer agreed to, without relying on property order. */
+export function adjustmentPreviewsMatch(
+  agreed: AdjustmentPreview,
+  current: AdjustmentPreview,
+): boolean {
+  return sameJsonValue(agreed, current)
+}
+
+function sameJsonValue(left: unknown, right: unknown): boolean {
+  if (left === right) {
+    return true
+  }
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return (
+      Array.isArray(left) &&
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((value, index) => sameJsonValue(value, right[index]))
+    )
+  }
+  if (
+    typeof left !== 'object' ||
+    left === null ||
+    typeof right !== 'object' ||
+    right === null
+  ) {
+    return false
+  }
+  const leftKeys = Object.keys(left).sort()
+  const rightKeys = Object.keys(right).sort()
+  return (
+    leftKeys.length === rightKeys.length &&
+    leftKeys.every(
+      (key, index) =>
+        key === rightKeys[index] &&
+        sameJsonValue(
+          (left as Record<string, unknown>)[key],
+          (right as Record<string, unknown>)[key],
+        ),
+    )
+  )
 }
 
 /** A change applies from the next day, so it can never alter cover for something that has happened. */
@@ -253,8 +320,6 @@ interface AdjustmentOptions {
   locale?: string
   /** Other policies in force, for the loyalty discount. */
   existingPolicies: number
-  /** The amount agreed by a server preview. */
-  agreedAmount?: number
 }
 
 interface PeriodAdjustment {
@@ -354,6 +419,14 @@ export function previewAdjustment(
   return {
     effectiveDate: first.endorsement.effectiveDate,
     changes: first.endorsement.changes,
+    periods: results.map(({ period, adjusted, endorsement }) => ({
+      startDate: period.startDate,
+      endDate: period.endDate,
+      effectiveDate: endorsement.effectiveDate,
+      changes: endorsement.changes,
+      before: termsSnapshot(period),
+      after: termsSnapshot(adjusted),
+    })),
     currentPremium: first.period.premium,
     newPremium: first.adjusted.premium,
     adjustment: roundCurrency(

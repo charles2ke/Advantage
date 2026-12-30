@@ -161,6 +161,11 @@ export function AdminPage() {
     setSavingState(true)
     setStateSaveFailed(false)
     try {
+      const cleared = { ...emptyState, settings: state.settings }
+      if (!(await replaceAndSave(cleared, { discardUnreadable: true }))) {
+        setStateSaveFailed(true)
+        return
+      }
       try {
         const storage = browserStorage()
         if (!storage) throw new Error('Storage unavailable')
@@ -168,11 +173,6 @@ export function AdminPage() {
         setRecoveryClearFailed(false)
       } catch {
         setRecoveryClearFailed(true)
-      }
-      const cleared = { ...emptyState, settings: state.settings }
-      if (!(await replaceAndSave(cleared))) {
-        setStateSaveFailed(true)
-        return
       }
       setConfirmingReset(false)
       setRestore(null)

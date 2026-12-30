@@ -141,7 +141,7 @@ function ChangeForm({ policy }: { policy: Policy }) {
         policyId: policy.id,
         change: draft,
         now: now.toISOString(),
-        ...(session ? { agreedAmount: latest.amount } : {}),
+        ...(session ? { agreedPreview: latest } : {}),
       })
       setDone(latest)
       setTopic(null)
@@ -321,20 +321,33 @@ function ChangeForm({ policy }: { policy: Policy }) {
               </>
             }
           >
-            <p>
-              <strong>From {formatDate(preview.effectiveDate)}</strong>
-            </p>
-            <ul>
-              {preview.changes.map((change) => (
-                <li key={change.label}>
-                  {change.label}: {change.from} → {change.to}
-                </li>
-              ))}
-            </ul>
-            <p>
-              The yearly premium goes from {formatCurrency(preview.currentPremium.total)} to{' '}
-              {formatCurrency(preview.newPremium.total)}.
-            </p>
+            {preview.periods.map((period) => (
+              <section key={period.startDate}>
+                <p>
+                  <strong>
+                    {preview.periods.length > 1
+                      ? `Cover ${formatDate(period.startDate)}–${formatDate(period.endDate)}; changes from ${formatDate(period.effectiveDate)}`
+                      : `From ${formatDate(period.effectiveDate)}`}
+                  </strong>
+                </p>
+                {period.changes.length > 0 ? (
+                  <ul>
+                    {period.changes.map((change) => (
+                      <li key={change.label}>
+                        {change.label}: {change.from} → {change.to}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p>No terms change for this period.</p>
+                )}
+                <p>
+                  The yearly premium for this period goes from{' '}
+                  {formatCurrency(period.before.premium.total)} to{' '}
+                  {formatCurrency(period.after.premium.total)}.
+                </p>
+              </section>
+            ))}
             <p data-testid="change-amount">
               <strong>{amountMessage(preview)}</strong>
             </p>

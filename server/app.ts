@@ -1,6 +1,10 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { previewAdjustment, validateAdjustment } from '../src/domain/adjustments'
+import {
+  adjustmentPreviewsMatch,
+  previewAdjustment,
+  validateAdjustment,
+} from '../src/domain/adjustments'
 import {
   claimsInPeriod,
   isClaimOpen,
@@ -443,13 +447,14 @@ export async function createApi(options: ApiOptions) {
     caller: Caller,
     action: AppAction | ((current: AppState) => AppAction),
     refused: (current: AppState) => string[],
+    refusalStatus = 409,
   ): Promise<AppState> {
     return exclusive(async () => {
       revalidateSession(caller)
       const current = bookState(caller.customerId)
       const next = appReducer(current, typeof action === 'function' ? action(current) : action)
       if (next === current) {
-        throw new HttpError(409, refused(current))
+        throw new HttpError(refusalStatus, refused(current))
       }
       await commit(withBook(caller.customerId, next))
       return next
@@ -762,6 +767,12 @@ export async function createApi(options: ApiOptions) {
           revalidateSession(caller)
           const claim = bookState(customer.id).claims.find((item) => item.id === claimId)
           if (!claim) throw new HttpError(404, ['There is no claim with this id.'])
+          if (
+            claim.status !== 'submitted' &&
+            claim.attachments?.some((item) => item.id === attachmentId)
+          ) {
+            throw new HttpError(409, ['Claim evidence cannot be removed after review has started.'])
+          }
           return claim
         }
         await exclusive(async () => requireClaim())
@@ -1001,13 +1012,13 @@ export async function createApi(options: ApiOptions) {
         if (!parsed.ok) {
           unprocessable(parsed.errors)
         }
-        const { change, id = newId(), agreedAmount } = parsed.value
+        const { change, id = newId(), agreedPreview } = parsed.value
         const { id: policyId } = findPolicy(caller, params[0])
-        const on = now()
-        let authoritativeAmount: number | undefined
+        let on = new Date(0)
         const next = await dispatch(
           caller,
           (current) => {
+            on = now()
             const policy = current.policies.find((candidate) => candidate.id === policyId)
             const reused = policy &&
               [...(policy.previousPeriods ?? []), policy].some((period) =>
@@ -1021,6 +1032,11 @@ export async function createApi(options: ApiOptions) {
             if (problems.length > 0) {
               throw new HttpError(422, problems)
             }
+            if (!agreedPreview) {
+              throw new HttpError(422, [
+                'Preview the change and send the agreed adjustment preview.',
+              ])
+            }
             const preview = previewAdjustment(policy!, change, {
               now: on,
               settings: current.settings,
@@ -1028,33 +1044,31 @@ export async function createApi(options: ApiOptions) {
               existingPolicies: countPoliciesInForce(current.policies, on, policyId),
               locale,
             })
-            if (agreedAmount !== undefined && agreedAmount !== preview.amount) {
-              throw new HttpError(422, ['The agreed amount no longer matches the server preview. Preview the change again.'])
+            if (!adjustmentPreviewsMatch(agreedPreview, preview)) {
+              throw new HttpError(422, [
+                'The agreed adjustment preview no longer matches the server preview. Preview the change again.',
+              ])
             }
-            authoritativeAmount = preview.amount
             return {
               type: 'policy/adjusted',
               id,
               policyId,
               change,
               now: on.toISOString(),
-              agreedAmount: authoritativeAmount,
             }
           },
           ({ policies, claims, settings }) => {
             const policy = policies.find((candidate) => candidate.id === policyId)
-            throw new HttpError(
-              422,
-              validateAdjustment(
-                policy,
-                change,
-                on,
-                claims,
-                settings,
-                getMarket(settings.market).locale,
-              ),
+            return validateAdjustment(
+              policy,
+              change,
+              on,
+              claims,
+              settings,
+              getMarket(settings.market).locale,
             )
           },
+          422,
         )
         const policy = next.policies.find((candidate) => candidate.id === policyId)!
         return { status: 200, body: { policy: policyView(policy, on) } }
@@ -1161,25 +1175,47 @@ export async function createApi(options: ApiOptions) {
         if (!parsed.ok) {
           unprocessable(parsed.errors)
         }
-        const claim = bookState(caller.customerId).claims.find(
-          (candidate) => candidate.reference === reference,
-        )
-        if (!claim) {
-          throw new HttpError(404, ['There is no claim with this reference.'])
-        }
-        const next = await dispatch(
-          caller,
-          {
+        const next = await exclusive(async () => {
+          revalidateSession(caller)
+          const current = bookState(caller.customerId)
+          const claim = current.claims.find((candidate) => candidate.reference === reference)
+          if (!claim) {
+            throw new HttpError(404, ['There is no claim with this reference.'])
+          }
+          for (const attachment of claim.attachments ?? []) {
+            if (!attachment.id) {
+              throw new HttpError(409, ['Claim evidence is missing for a declared file.'])
+            }
+            const key = JSON.stringify([caller.customerId, claim.id, attachment.id])
+            const gate = evidenceGates.get(key)
+            if (gate) {
+              await Promise.allSettled([...gate.active])
+            }
+            if (!(await evidence.read(key))) {
+              throw new HttpError(409, ['Claim evidence is missing for a declared file.'])
+            }
+          }
+          const advanced = appReducer(current, {
             type: 'claim/advanced',
             claimId: claim.id,
             status: parsed.value.status,
             note: parsed.value.note,
             now: now().toISOString(),
-          },
-          () => [`This claim cannot move from ${claim.status} to ${parsed.value.status}.`],
-        )
+          })
+          if (advanced === current) {
+            throw new HttpError(
+              409,
+              [`This claim cannot move from ${claim.status} to ${parsed.value.status}.`],
+            )
+          }
+          await commit(withBook(caller.customerId, advanced))
+          return advanced
+        })
         void sendReminders().catch((error: unknown) => console.error('Could not send reminders', error))
-        return { status: 200, body: { claim: next.claims.find((candidate) => candidate.id === claim.id) } }
+        return {
+          status: 200,
+          body: { claim: next.claims.find((candidate) => candidate.reference === reference) },
+        }
       },
     },
     {

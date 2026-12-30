@@ -80,6 +80,20 @@ describe('assistant', () => {
     })
   })
 
+  it('uses the market number format without accepting malformed or ambiguous amounts', () => {
+    const start = ['Make a claim', 'today', 'Someone hit the rear bumper in a car park.']
+    const german = { ...one, settings: { ...one.settings, market: 'DE' as const } }
+    const french = { ...one, settings: { ...one.settings, market: 'FR' as const } }
+    expect(talk(german, ...start, '1.250,50').claim?.amountClaimed).toBe('1250.50')
+    expect(talk(french, ...start, '1\u202f250,50').claim?.amountClaimed).toBe('1250.50')
+    for (const [state, amount] of [
+      [german, '1,250.50'], [one, '1.250,50'], [one, '450.999'],
+      [one, '£450£'], [french, '1\t250,50'],
+    ] as const) {
+      expect(talk(state, ...start, amount).conversation.step).toBe('amount')
+    }
+  })
+
   it('checks each answer with the rules of the claim form and asks again', () => {
     const early = talk(one, 'Make a claim', '1 December 2025')
     expect(early.text).toMatch(/before the policy started/)

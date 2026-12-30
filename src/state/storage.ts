@@ -530,15 +530,26 @@ export function loadState(storage: Storage | undefined = browserStorage()): AppS
 /**
  * Saves the state, returning false when it could not be kept (storage is full
  * or unavailable), so the customer can be warned before changes are lost.
+ * Only an explicitly confirmed clear may replace an unreadable original
+ * without keeping a recovery copy first.
  */
-export function saveState(state: AppState, storage: Storage | undefined = browserStorage()): boolean {
+export function saveState(
+  state: AppState,
+  storage: Storage | undefined = browserStorage(),
+  options?: { discardUnreadable?: boolean },
+): boolean {
   if (!storage) {
     return false
   }
   try {
     const serialised = JSON.stringify(state)
     const raw = storage.getItem(STORAGE_KEY)
-    if (raw !== null && isUnreadable(raw) && !keepUnreadable(storage, raw)) {
+    if (
+      !options?.discardUnreadable &&
+      raw !== null &&
+      isUnreadable(raw) &&
+      !keepUnreadable(storage, raw)
+    ) {
       return false
     }
     // Writing unchanged data would still notify every other open tab.

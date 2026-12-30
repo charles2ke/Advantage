@@ -14,7 +14,7 @@ export interface AppContextValue {
   /** True when the latest changes could not be saved in this browser. */
   saveFailed: boolean
   /** Persists a replacement before exposing it, returning false if it could not be saved. */
-  replaceAndSave: (state: AppState) => Promise<boolean>
+  replaceAndSave: (state: AppState, options?: { discardUnreadable?: boolean }) => Promise<boolean>
 }
 
 export const AppContext = createContext<AppContextValue>({

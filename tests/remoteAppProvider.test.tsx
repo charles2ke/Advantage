@@ -104,6 +104,25 @@ function Harness() {
     )
   }
 
+  function acknowledgeClaim() {
+    setAcknowledgement('waiting')
+    void dispatchAndWait({
+      type: 'claim/created',
+      id: 'claim-uncertain',
+      input: {
+        policyNumber: 'ADV-AUTO-000001',
+        incidentDate: '2026-03-01',
+        description: 'The car was damaged in a collision on the road.',
+        amountClaimed: 500,
+        attachments: [],
+      },
+      now: '2026-03-01T09:30:00.000Z',
+    }).then(
+      () => setAcknowledgement('acknowledged'),
+      () => setAcknowledgement('rejected'),
+    )
+  }
+
   return (
     <>
       <output data-testid="quote-count">{state.quotes.length}</output>
@@ -167,6 +186,9 @@ function Harness() {
       <button type="button" onClick={acknowledgeLaterMutation}>
         Acknowledge later mutation
       </button>
+      <button type="button" onClick={acknowledgeClaim}>
+        Acknowledge uncertain claim
+      </button>
       <button type="button" onClick={() => void retryRefresh()}>
         Retry refresh
       </button>
@@ -177,14 +199,16 @@ function Harness() {
 function renderRemote({
   onExpired = vi.fn(),
   onProblem = vi.fn(),
+  runInOrder = (request: () => Promise<void>) => request(),
 }: {
   onExpired?: () => void
   onProblem?: (problem: string) => void
+  runInOrder?: (request: () => Promise<void>) => Promise<void>
 } = {}) {
   return render(
     <RemoteAppProvider
       session={session}
-      runInOrder={(request) => request()}
+      runInOrder={runInOrder}
       onExpired={onExpired}
       onSignOut={vi.fn()}
       onProblem={onProblem}
@@ -324,6 +348,100 @@ describe('remote records', () => {
     acknowledge()
     await waitFor(() =>
       expect(screen.getByTestId('acknowledgement')).toHaveTextContent('acknowledged'),
+    )
+  })
+
+  it('queues supported actions while a remote write and refresh are pending', async () => {
+    const user = userEvent.setup()
+    let acknowledgeFirst!: () => void
+    const first = new Promise<void>((resolve) => {
+      acknowledgeFirst = resolve
+    })
+    let queue = Promise.resolve()
+    const runInOrder = (request: () => Promise<void>) => {
+      const next = queue.then(request, request)
+      queue = next.catch(() => undefined)
+      return next
+    }
+    remote.fetchState.mockResolvedValue(emptyState)
+    remote.sendAction.mockReturnValueOnce(first).mockResolvedValueOnce(undefined)
+
+    renderRemote({ runInOrder })
+    await waitFor(() => expect(remote.fetchState).toHaveBeenCalledTimes(1))
+
+    await user.click(screen.getByRole('button', { name: 'Acknowledge mutation' }))
+    await user.click(screen.getByRole('button', { name: 'Acknowledge later mutation' }))
+    expect(remote.sendAction).toHaveBeenCalledOnce()
+
+    acknowledgeFirst()
+    await waitFor(() => expect(remote.sendAction).toHaveBeenCalledTimes(2))
+  })
+
+  it('reconciles a lost claim response when the refreshed state contains the client claim id', async () => {
+    const user = userEvent.setup()
+    const quoted = appReducer(emptyState, {
+      type: 'quote/created', id: 'quote-1', input: quoteInput, now: '2026-02-28T09:30:00.000Z',
+    })
+    const initial = appReducer(quoted, {
+      type: 'quote/accepted', id: 'policy-1', quoteId: 'quote-1', now: '2026-02-28T09:30:00.000Z',
+    })
+    const saved = appReducer(initial, {
+      type: 'claim/created',
+      id: 'claim-uncertain',
+      input: {
+        policyNumber: 'ADV-AUTO-000001',
+        incidentDate: '2026-03-01',
+        description: 'The car was damaged in a collision on the road.',
+        amountClaimed: 500,
+        attachments: [],
+      },
+      now: '2026-03-01T09:30:00.000Z',
+    })
+    expect(saved.claims).toHaveLength(1)
+    remote.fetchState.mockResolvedValueOnce(initial).mockResolvedValueOnce(saved)
+    remote.sendAction.mockRejectedValueOnce(new RemoteError(0, 'response lost'))
+
+    renderRemote()
+    await waitFor(() => expect(remote.fetchState).toHaveBeenCalledTimes(1))
+    await user.click(screen.getByRole('button', { name: 'Acknowledge uncertain claim' }))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('acknowledgement')).toHaveTextContent('acknowledged'),
+    )
+  })
+
+  it.each([
+    { status: 409, conflicting: false },
+    { status: 422, conflicting: false },
+    { status: 0, conflicting: true },
+  ])('does not acknowledge a conflicting claim or a definite refusal ($status, $conflicting)', async ({ status, conflicting }) => {
+    const user = userEvent.setup()
+    const quoted = appReducer(emptyState, {
+      type: 'quote/created', id: 'quote-1', input: quoteInput, now: '2026-02-28T09:30:00.000Z',
+    })
+    const initial = appReducer(quoted, {
+      type: 'quote/accepted', id: 'policy-1', quoteId: 'quote-1', now: '2026-02-28T09:30:00.000Z',
+    })
+    const saved = appReducer(initial, {
+      type: 'claim/created',
+      id: 'claim-uncertain',
+      input: {
+        policyNumber: 'ADV-AUTO-000001',
+        incidentDate: '2026-03-01',
+        description: 'The car was damaged in a collision on the road.',
+        amountClaimed: conflicting ? 600 : 500,
+        attachments: [],
+      },
+      now: '2026-03-01T09:30:00.000Z',
+    })
+    expect(saved.claims).toHaveLength(1)
+    remote.fetchState.mockResolvedValueOnce(initial).mockResolvedValueOnce(saved)
+    remote.sendAction.mockRejectedValueOnce(new RemoteError(status, 'refused'))
+    renderRemote()
+    await waitFor(() => expect(remote.fetchState).toHaveBeenCalledTimes(1))
+    await user.click(screen.getByRole('button', { name: 'Acknowledge uncertain claim' }))
+    await waitFor(() =>
+      expect(screen.getByTestId('acknowledgement')).toHaveTextContent('rejected'),
     )
   })
 

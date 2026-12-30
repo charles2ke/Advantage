@@ -56,6 +56,33 @@ async function send(session: RemoteSession, ...actions: AppAction[]) {
   }
 }
 
+it('allows an evidence download past the ordinary timeout and aborts at the transfer timeout', async () => {
+  vi.useFakeTimers()
+  let signal!: AbortSignal
+  vi.stubGlobal('fetch', vi.fn((_url: string, init: RequestInit) => {
+    signal = init.signal as AbortSignal
+    return new Promise<Response>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+    })
+  }))
+  try {
+    const download = downloadEvidence({
+      url, token: 'session', name: 'Alex', email: 'alex@example.com',
+      expiresAt: '2027-01-01T00:00:00.000Z',
+    }, 'claim-1', { id: 'file-1', name: 'photo.png', type: 'image/png', size: 4 })
+    const rejected = expect(download).rejects.toMatchObject({ status: 0 })
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(signal.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(44_999)
+    expect(signal.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(signal.aborted).toBe(true)
+    await rejected
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 const buy: AppAction[] = [
   {
     type: 'quote/created',
@@ -87,14 +114,33 @@ const buy: AppAction[] = [
 ]
 
 describe('connection to an API server', () => {
-  it('previews adjustments on the server and uses the server authority for their agreed amount', async () => {
+  it('requires the complete agreed adjustment preview to still match', async () => {
     const ana = await register(url, { name: 'Ana', email: 'ana@example.com', password })
     await send(ana, ...buy)
     const [{ policyNumber }] = (await fetchState(ana)).policies
     const preview = await previewPolicyAdjustment(ana, policyNumber, { excess: 1000 })
     expect(Number.isFinite(preview.amount)).toBe(true)
+    const stalePreview = { ...preview, effectiveDate: '2026-03-03T00:00:00.000Z' }
+    expect(stalePreview.amount).toBe(preview.amount)
 
     const numbered = (id: string) => id === 'p1' ? policyNumber : id
+    await expect(
+      sendAction(
+        ana,
+        requestForAction(
+          {
+            type: 'policy/adjusted',
+            id: 'stale-change',
+            policyId: 'p1',
+            change: { excess: 1000 },
+            now,
+            agreedPreview: stalePreview,
+          },
+          numbered,
+        )!,
+      ),
+    ).rejects.toMatchObject({ status: 422 })
+
     await sendAction(
       ana,
       requestForAction(
@@ -104,7 +150,7 @@ describe('connection to an API server', () => {
           policyId: 'p1',
           change: { excess: 1000 },
           now,
-          agreedAmount: preview.amount,
+          agreedPreview: preview,
         },
         numbered,
       )!,
@@ -123,7 +169,7 @@ describe('connection to an API server', () => {
             policyId: 'p1',
             change: { excess: 500 },
             now,
-            agreedAmount: preview.amount + 123,
+            agreedPreview: preview,
           },
           numbered,
         )!,
@@ -137,11 +183,20 @@ describe('connection to an API server', () => {
     expect(ana).toMatchObject({ url, name: 'Ana', email: 'ana@example.com' })
 
     await send(ana, ...buy)
+    const [{ id: policyId, policyNumber }] = (await fetchState(ana)).policies
     const { id: instalmentId } = (await fetchState(ana)).policies[0].billing!.instalments[1]
+    const agreedPreview = await previewPolicyAdjustment(ana, policyNumber, { excess: 1000 })
     await send(
       ana,
       { type: 'payment/made', policyId: 'p1', instalmentId, now },
-      { type: 'policy/adjusted', id: 'e1', policyId: 'p1', change: { excess: 1000 }, now },
+      {
+        type: 'policy/adjusted',
+        id: 'e1',
+        policyId,
+        change: { excess: 1000 },
+        now,
+        agreedPreview,
+      },
       {
         type: 'policy/payment-method-set',
         policyId: 'p1',

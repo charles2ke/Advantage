@@ -1,4 +1,4 @@
-import type { PolicyAdjustment } from '../src/domain/adjustments'
+import type { AdjustmentPreview, PolicyAdjustment } from '../src/domain/adjustments'
 import type { RenewalPreview } from '../src/domain/policies'
 import { findProduct } from '../src/domain/catalog'
 import type { ClaimInput } from '../src/domain/claims'
@@ -202,6 +202,9 @@ function parseAttachments(value: unknown, errors: string[]): ClaimAttachment[] {
       errors.push('The attachment size must be a whole number of bytes.')
     }
     const id = identifier(item.id, errors)
+    if (item.id === undefined) {
+      errors.push('Each new attachment needs an id of its own.')
+    }
     if (id !== undefined && ids.has(id)) {
       errors.push('Each attachment needs an id of its own.')
     }
@@ -576,14 +579,24 @@ function isIsoTimestamp(value: string): boolean {
 /** Reads a mid-term change; the rules for each change are checked against the policy. */
 export function parseAdjustment(
   body: unknown,
-): Parsed<{ id?: string; change: PolicyAdjustment; agreedAmount?: number }> {
+): Parsed<{
+  id?: string
+  change: PolicyAdjustment
+  agreedPreview?: AdjustmentPreview
+}> {
   if (!isRecord(body)) {
     return { ok: false, errors: ['Send the changes as a JSON object.'] }
   }
   const errors: string[] = []
   const id = identifier(body.id, errors)
-  const agreedAmount =
-    body.agreedAmount === undefined ? undefined : number(body.agreedAmount, 'The agreed amount', errors)
+  let agreedPreview: AdjustmentPreview | undefined
+  if (body.agreedPreview !== undefined) {
+    if (!isRecord(body.agreedPreview)) {
+      errors.push('The agreed adjustment preview must be a JSON object.')
+    } else {
+      agreedPreview = body.agreedPreview as unknown as AdjustmentPreview
+    }
+  }
   const change: PolicyAdjustment = {}
   if (body.postcode !== undefined) {
     change.postcode = text(body.postcode, 'The postcode', errors, 16)
@@ -614,7 +627,7 @@ export function parseAdjustment(
       change.coverageIds = [...new Set(body.coverageIds)]
     }
   }
-  return result({ id, change, agreedAmount }, errors)
+  return result({ id, change, agreedPreview }, errors)
 }
 
 function isStringList(value: unknown): value is string[] {

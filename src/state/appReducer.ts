@@ -1,4 +1,9 @@
-import { adjustPolicy, validateAdjustment, type PolicyAdjustment } from '../domain/adjustments'
+import {
+  adjustPolicy,
+  validateAdjustment,
+  type AdjustmentPreview,
+  type PolicyAdjustment,
+} from '../domain/adjustments'
 import {
   advanceClaim,
   canTransition,
@@ -53,8 +58,8 @@ export type AppAction =
       policyId: string
       change: PolicyAdjustment
       now: string
-      /** The amount agreed from a server preview, to keep the billed amount atomic. */
-      agreedAmount?: number
+      /** The full preview agreed to by the customer. */
+      agreedPreview?: AdjustmentPreview
     }
   | { type: 'policy/payment-method-set'; policyId: string; method: PaymentMethod }
   | { type: 'payment/made'; policyId: string; instalmentId: string; now: string }
@@ -168,7 +173,6 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           settings: state.settings,
           claims: state.claims,
           existingPolicies: countPoliciesInForce(state.policies, now, policy.id),
-          agreedAmount: action.agreedAmount,
           locale: getMarket(state.settings.market).locale,
         }),
       )
