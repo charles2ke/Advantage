@@ -444,9 +444,9 @@ settings.
   instalment counts as missed after 7 days. Missing one does not affect the cover, and only the last
   four digits of a card or account are kept. Payment summaries use the recorded instalment amounts,
   which can vary after a change.
-- **Cancellation** ends the cover straight away and refunds the unused days pro rata. Each period
-  is settled on its own, so cancelling after an early renewal refunds the new period in full and the
-  unused days of the current one. Nothing is refunded for a period in which a claim has been made,
+- **Cancellation** ends the cover straight away and calculates unused days pro rata for each period.
+  Credits and balances owed across periods are offset before recording a refund or amount due.
+  Nothing is refunded for a period in which a claim has been made,
   unless that claim was declined. Someone who pays monthly may owe a balance for the cover used;
   that calculation includes the loading for each set of terms in force.
 - **Claims** must be for an incident during the period of cover. All the claims in one period of

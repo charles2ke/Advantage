@@ -7,7 +7,8 @@ import {
   type ClaimInput,
 } from '../src/domain/claims'
 import { periodAt, periodOn, policyPeriods } from '../src/domain/periods'
-import { cancellationRefund, cancelPolicy, issuePolicy, renewPolicy } from '../src/domain/policies'
+import { amountPaid, outstandingInstalments, policyInstalments } from '../src/domain/payments'
+import { cancellationBalance, cancellationRefund, cancelPolicy, issuePolicy, renewPolicy } from '../src/domain/policies'
 import { createQuote } from '../src/domain/rating'
 import type { PremiumBreakdown } from '../src/domain/types'
 
@@ -171,5 +172,64 @@ describe('cancellation across a renewal', () => {
     const cancelled = cancelPolicy(policy, early)
     expect(cancelled.previousPeriods![0].billing!.instalments.at(-1)?.amount).toBe(-10.01)
     expect(cancelled.refund).toBe(740.01)
+  })
+
+  it.each([
+    { credit: 100, balance: 967.12 },
+    { credit: 1067.12, balance: 0 },
+    { credit: 1200, balance: -132.88 },
+  ])('offsets a £$credit renewal credit against the old period debt', ({ credit, balance }) => {
+    const previous = renewedEarly.previousPeriods![0]
+    const paid = previous.billing!.instalments[0]
+    const policy = {
+      ...renewedEarly,
+      previousPeriods: [{
+        ...previous,
+        billing: {
+          frequency: 'monthly' as const,
+          instalments: [
+            { ...paid, amount: 100 },
+            { ...paid, id: 'unpaid', amount: 1067.12, paidAt: undefined },
+          ],
+        },
+      }],
+      billing: {
+        ...renewedEarly.billing!,
+        instalments: [{ ...renewedEarly.billing!.instalments[0], amount: credit }],
+      },
+    }
+    const claim = createClaim(claimOn('2026-12-01'), policy, { id: 'c', sequence: 1, now: early })
+    expect(cancellationBalance(policy, early, [claim])).toBe(balance)
+
+    const cancelled = cancelPolicy(policy, early, [claim])
+    const due = outstandingInstalments(cancelled, early).reduce((sum, item) => sum + item.amount, 0)
+    const refunds = policyInstalments(cancelled).filter((item) => item.description === 'Cancellation refund')
+    expect(due).toBe(Math.max(0, balance))
+    expect(refunds.reduce((sum, item) => sum - item.amount, 0)).toBe(Math.max(0, -balance))
+    expect(cancelled.refund).toBe(Math.max(0, -balance))
+    expect(amountPaid(cancelled.billing!)).toBe(credit - Math.max(0, -balance))
+  })
+
+  it('offsets a legacy prepaid period without billing against a recorded debt', () => {
+    const previous = renewedEarly.previousPeriods![0]
+    const paid = previous.billing!.instalments[0]
+    const policy = {
+      ...renewedEarly,
+      billing: undefined,
+      previousPeriods: [{
+        ...previous,
+        billing: {
+          frequency: 'monthly' as const,
+          instalments: [
+            { ...paid, amount: 100 },
+            { ...paid, id: 'unpaid', amount: 1067.12, paidAt: undefined },
+          ],
+        },
+      }],
+    }
+    const claim = createClaim(claimOn('2026-12-01'), policy, { id: 'c', sequence: 1, now: early })
+    const cancelled = cancelPolicy(policy, early, [claim])
+    expect(cancellationBalance(policy, early, [claim])).toBe(337.12)
+    expect(outstandingInstalments(cancelled, early).map((item) => item.amount)).toEqual([337.12])
   })
 })

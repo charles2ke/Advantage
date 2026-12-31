@@ -317,7 +317,7 @@ function periodCancellationBalance(
 
 /**
  * What the policyholder is owed (negative) or owes (positive) if the policy is
- * cancelled. Each period still running or yet to start is settled on its own:
+ * cancelled. Each period still running or yet to start is calculated on its own:
  * the unused days are returned pro rata, so a period that has not started is
  * returned in full. A claim in a period, unless it was declined, uses up the
  * premium for that period.
@@ -353,19 +353,37 @@ export function cancelPolicy(
     return policy
   }
   const balance = agreedBalance ?? cancellationBalance(policy, on, claims)
-  const periods = policyPeriods(policy).map((period) =>
-    period.billing && new Date(period.endDate) > on
+  const allPeriods = policyPeriods(policy)
+  const balances = allPeriods.map((period) =>
+    new Date(period.endDate) > on
+      ? Math.round(periodCancellationBalance(policy, period, on, claims) * 100)
+      : 0,
+  )
+  let credits = -balances.reduce((total, value) => total + Math.min(value, 0), 0)
+  let debts = balances.reduce((total, value) => total + Math.max(value, 0), 0)
+  const periods = allPeriods.map((period, index) => {
+    let settlement = balances[index]
+    if (settlement > 0) {
+      const offset = Math.min(settlement, credits)
+      settlement -= offset
+      credits -= offset
+    } else if (settlement < 0) {
+      const offset = Math.min(-settlement, debts)
+      settlement += offset
+      debts -= offset
+    }
+    return period.billing && new Date(period.endDate) > on
       ? {
           ...period,
           billing: closeBilling(
             period.billing,
-            periodCancellationBalance(policy, period, on, claims),
+            settlement / 100,
             period.startDate.slice(0, 10),
             on,
           ),
         }
-      : period,
-  )
+      : period
+  })
   return {
     ...withPeriods(policy, periods),
     status: 'cancelled',
