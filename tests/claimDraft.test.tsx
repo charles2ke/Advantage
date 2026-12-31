@@ -101,6 +101,41 @@ describe('claim draft scope', () => {
     expect(screen.getByTestId('pending-file')).toBeEmptyDOMElement()
   })
 
+  it('retains pending files across password rewrapping in the same account', () => {
+    function PendingConsumer() {
+      const { pending, save } = usePendingEvidence()
+      return (
+        <>
+          <span data-testid="pending-file">{pending[0]?.files[0]?.file?.name ?? ''}</span>
+          <button type="button" onClick={() => {
+            const file = new File(['receipt'], 'receipt.txt')
+            save('claim-1', [{
+              attachment: { id: 'file-1', name: file.name, size: file.size, type: file.type },
+              file,
+            }])
+          }}>Start pending claim</button>
+        </>
+      )
+    }
+    const tree = (accountScope: string, pendingAccount: string) => (
+      <ClaimDraftScopeProvider
+        scope={`local:unlocked:${accountScope}`}
+        pendingScope={`local:${pendingAccount}`}
+      >
+        <PendingConsumer />
+      </ClaimDraftScopeProvider>
+    )
+    const view = render(tree('account-a:salt-a', 'account-a'))
+    fireEvent.click(screen.getByRole('button', { name: 'Start pending claim' }))
+    expect(screen.getByTestId('pending-file')).toHaveTextContent('receipt.txt')
+
+    view.rerender(tree('account-a:salt-b', 'account-a'))
+    expect(screen.getByTestId('pending-file')).toHaveTextContent('receipt.txt')
+
+    view.rerender(tree('account-b:salt-b', 'account-b'))
+    expect(screen.getByTestId('pending-file')).toBeEmptyDOMElement()
+  })
+
   it('preserves the page while isolating pending files and ignoring old scope completions', async () => {
     let acknowledge!: () => void
     const claim = new Promise<void>((resolve) => { acknowledge = resolve })

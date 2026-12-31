@@ -855,7 +855,7 @@ export function AppProvider({
               }
               pendingScope={
                 account
-                  ? `local:${account.createdAt}:${account.password.salt}`
+                  ? `local:${account.createdAt}`
                   : 'local:open'
               }
             >
