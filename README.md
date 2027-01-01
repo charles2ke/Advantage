@@ -1,5 +1,7 @@
 # Advantage
 
+[![Sponsor](https://img.shields.io/badge/Sponsor-charles2ke-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/charles2ke)
+
 > Your one stop insurance platform — quote, buy, manage and claim, all in the browser.
 
 [![Deploy to GitHub Pages](https://github.com/charles2ke/Advantage/actions/workflows/deploy.yml/badge.svg)](https://github.com/charles2ke/Advantage/actions/workflows/deploy.yml)
