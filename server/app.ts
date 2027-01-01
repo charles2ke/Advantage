@@ -64,12 +64,19 @@ class HttpError extends Error {
   readonly status: number
   readonly errors: string[]
   readonly headers: Record<string, string>
+  readonly saveDiagnostics?: ReturnType<typeof errorDiagnostics>
 
-  constructor(status: number, errors: string[], headers: Record<string, string> = {}) {
+  constructor(
+    status: number,
+    errors: string[],
+    headers: Record<string, string> = {},
+    saveDiagnostics?: ReturnType<typeof errorDiagnostics>,
+  ) {
     super(errors[0])
     this.status = status
     this.errors = errors
     this.headers = headers
+    this.saveDiagnostics = saveDiagnostics
   }
 }
 
@@ -268,14 +275,12 @@ export async function createApi(options: ApiOptions) {
     try {
       await store.save(next)
     } catch (error) {
-      console.error(
-        JSON.stringify({
-          level: 'error',
-          event: 'state_save_failed',
-          ...errorDiagnostics(error),
-        }),
+      throw new HttpError(
+        503,
+        ['The change could not be saved. Try again later.'],
+        {},
+        errorDiagnostics(error),
       )
-      throw new HttpError(503, ['The change could not be saved. Try again later.'])
     }
     state = next
   }
@@ -665,6 +670,16 @@ export async function createApi(options: ApiOptions) {
       send(response, reply.status, reply.body, headers)
     } catch (error) {
       if (error instanceof HttpError) {
+        if (error.saveDiagnostics) {
+          console.error(
+            JSON.stringify({
+              level: 'error',
+              event: 'state_save_failed',
+              requestId,
+              ...error.saveDiagnostics,
+            }),
+          )
+        }
         send(response, error.status, { errors: error.errors }, { ...headers, ...error.headers })
         return
       }

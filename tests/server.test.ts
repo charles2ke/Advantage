@@ -334,6 +334,7 @@ describe('API server', () => {
       expect(response.status).toBe(503)
       expect(JSON.parse(errors.mock.calls[0][0])).toMatchObject({
         event: 'state_save_failed',
+        requestId: response.headers.get('x-request-id'),
         errorType: 'Error',
         errorCode: 'ENOSPC',
       })
@@ -341,6 +342,55 @@ describe('API server', () => {
       expect((await (await api.call('/api/quotes')).json()).quotes).toEqual([])
     } finally {
       errors.mockRestore()
+    }
+  })
+
+  it('correlates concurrent persistence failures with their own request logs', async () => {
+    let saves = 0
+    const api = await start({
+      store: {
+        load: async () => emptyState,
+        save: async () => {
+          const code = saves++ === 0 ? 'ENOSPC' : 'EACCES'
+          await new Promise<void>((resolve) => setImmediate(resolve))
+          throw Object.assign(new Error('private data'), { code })
+        },
+      },
+    })
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const requests = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      const responses = await Promise.all(
+        Array.from({ length: 2 }, () => api.call('/api/quotes', post(quoteRequest))),
+      )
+      const ids = responses.map((response) => response.headers.get('x-request-id'))
+      expect(ids.every((id) => id !== null)).toBe(true)
+      expect(new Set(ids).size).toBe(2)
+      const failures = errors.mock.calls.map(([entry]) => JSON.parse(entry))
+      const logs = requests.mock.calls.map(([entry]) => JSON.parse(entry))
+      expect(failures).toHaveLength(2)
+      expect(logs).toHaveLength(2)
+      expect(failures.map((failure) => failure.errorCode).sort()).toEqual(['EACCES', 'ENOSPC'])
+      for (const response of responses) {
+        expect(response.status).toBe(503)
+        expect(await response.json()).toEqual({ errors: ['The change could not be saved. Try again later.'] })
+        const requestId = response.headers.get('x-request-id')
+        expect(failures.filter((failure) => failure.requestId === requestId)).toHaveLength(1)
+        expect(failures.find((failure) => failure.requestId === requestId)).toMatchObject({
+          event: 'state_save_failed',
+          errorType: 'Error',
+        })
+        expect(logs.find((log) => log.requestId === requestId)).toMatchObject({
+          event: 'http_request',
+          statusCode: 503,
+        })
+      }
+      expect(JSON.stringify(failures)).not.toContain('private data')
+      expect(JSON.stringify(failures)).not.toContain(token)
+      expect((await (await api.call('/api/quotes')).json()).quotes).toEqual([])
+    } finally {
+      errors.mockRestore()
+      requests.mockRestore()
     }
   })
 
