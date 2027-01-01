@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApiServer, rateLimitKey, type ApiOptions } from '../server/app'
 import { fileStore, memoryStore, type StateStore } from '../server/store'
 import { defaultSettings } from '../src/domain/settings'
@@ -70,12 +70,26 @@ describe('API server', () => {
 
   it('answers public routes without a token and sets security headers', async () => {
     const api = await start()
-    const health = await api.raw('/api/health')
-    expect(health.status).toBe(200)
-    expect(await health.json()).toEqual({ status: 'ok' })
-    expect(health.headers.get('x-content-type-options')).toBe('nosniff')
-    expect(health.headers.get('cache-control')).toBe('no-store')
-    expect(health.headers.get('content-security-policy')).toContain("default-src 'none'")
+    const requestLog = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      const health = await api.raw('/api/health')
+      expect(health.status).toBe(200)
+      expect(await health.json()).toEqual({ status: 'ok' })
+      expect(health.headers.get('x-request-id')).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+      )
+      expect(health.headers.get('x-content-type-options')).toBe('nosniff')
+      expect(health.headers.get('cache-control')).toBe('no-store')
+      expect(health.headers.get('content-security-policy')).toContain("default-src 'none'")
+      expect(JSON.parse(requestLog.mock.calls[0][0])).toMatchObject({
+        event: 'http_request',
+        method: 'GET',
+        route: '^\\/api\\/health$',
+        statusCode: 200,
+      })
+    } finally {
+      requestLog.mockRestore()
+    }
 
     const products = await (await api.raw('/api/products')).json()
     expect(products.products.map((product: { id: string }) => product.id)).toEqual(
@@ -282,8 +296,17 @@ describe('API server', () => {
     expect(allowed.headers.get('access-control-allow-origin')).toBe('https://charles2ke.github.io')
     expect(allowed.headers.get('access-control-allow-headers')).toContain('Authorization')
 
+    const response = await api.raw('/api/health', { headers: { Origin: 'https://charles2ke.github.io' } })
+    expect(response.headers.get('x-request-id')).toBeTruthy()
+    expect(response.headers.get('access-control-expose-headers')).toBe('X-Request-Id')
+
+    const error = await api.raw('/api/missing', { headers: { Origin: 'https://charles2ke.github.io' } })
+    expect(error.status).toBe(404)
+    expect(error.headers.get('access-control-expose-headers')).toBe('X-Request-Id')
+
     const other = await api.raw('/api/health', { headers: { Origin: 'https://evil.example' } })
     expect(other.headers.get('access-control-allow-origin')).toBeNull()
+    expect(other.headers.get('access-control-expose-headers')).toBeNull()
   })
 
   it('hands out unique references to concurrent requests', async () => {
@@ -301,18 +324,94 @@ describe('API server', () => {
     const failing: StateStore = {
       load: async () => emptyState,
       save: async () => {
-        throw new Error('disk full')
+        throw Object.assign(new Error('disk full, private data'), { code: 'ENOSPC' })
       },
     }
-    const original = console.error
-    console.error = () => {}
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       const api = await start({ store: failing })
       const response = await api.call('/api/quotes', post(quoteRequest))
       expect(response.status).toBe(503)
+      expect(JSON.parse(errors.mock.calls[0][0])).toMatchObject({
+        event: 'state_save_failed',
+        requestId: response.headers.get('x-request-id'),
+        errorType: 'Error',
+        errorCode: 'ENOSPC',
+      })
+      expect(errors.mock.calls[0][0]).not.toContain('private data')
       expect((await (await api.call('/api/quotes')).json()).quotes).toEqual([])
     } finally {
-      console.error = original
+      errors.mockRestore()
+    }
+  })
+
+  it('correlates concurrent persistence failures with their own request logs', async () => {
+    let saves = 0
+    const api = await start({
+      store: {
+        load: async () => emptyState,
+        save: async () => {
+          const code = saves++ === 0 ? 'ENOSPC' : 'EACCES'
+          await new Promise<void>((resolve) => setImmediate(resolve))
+          throw Object.assign(new Error('private data'), { code })
+        },
+      },
+    })
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const requests = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      const responses = await Promise.all(
+        Array.from({ length: 2 }, () => api.call('/api/quotes', post(quoteRequest))),
+      )
+      const ids = responses.map((response) => response.headers.get('x-request-id'))
+      expect(ids.every((id) => id !== null)).toBe(true)
+      expect(new Set(ids).size).toBe(2)
+      const failures = errors.mock.calls.map(([entry]) => JSON.parse(entry))
+      const logs = requests.mock.calls.map(([entry]) => JSON.parse(entry))
+      expect(failures).toHaveLength(2)
+      expect(logs).toHaveLength(2)
+      expect(failures.map((failure) => failure.errorCode).sort()).toEqual(['EACCES', 'ENOSPC'])
+      for (const response of responses) {
+        expect(response.status).toBe(503)
+        expect(await response.json()).toEqual({ errors: ['The change could not be saved. Try again later.'] })
+        const requestId = response.headers.get('x-request-id')
+        expect(failures.filter((failure) => failure.requestId === requestId)).toHaveLength(1)
+        expect(failures.find((failure) => failure.requestId === requestId)).toMatchObject({
+          event: 'state_save_failed',
+          errorType: 'Error',
+        })
+        expect(logs.find((log) => log.requestId === requestId)).toMatchObject({
+          event: 'http_request',
+          statusCode: 503,
+        })
+      }
+      expect(JSON.stringify(failures)).not.toContain('private data')
+      expect(JSON.stringify(failures)).not.toContain(token)
+      expect((await (await api.call('/api/quotes')).json()).quotes).toEqual([])
+    } finally {
+      errors.mockRestore()
+      requests.mockRestore()
+    }
+  })
+
+  it('logs safe diagnostics for unexpected request failures', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const api = await start({
+        newId: () => {
+          throw Object.assign(new Error('private data'), { code: 'private code' })
+        },
+      })
+      const response = await api.call('/api/quotes', post(quoteRequest))
+      expect(response.status).toBe(500)
+      const log = JSON.parse(errors.mock.calls[0][0])
+      expect(log).toMatchObject({ event: 'request_failed', requestId: response.headers.get('x-request-id'), errorType: 'Error' })
+      expect(log.errorLocation).toMatch(/^server\/app\.ts:\d+:\d+$/)
+      expect(log.errorCode).toBeUndefined()
+      expect(errors.mock.calls[0][0]).not.toContain('private')
+      expect(await response.json()).toEqual({ errors: ['Something went wrong. Try again later.'] })
+    } finally {
+      errors.mockRestore()
     }
   })
 })

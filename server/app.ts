@@ -1,5 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { constants as osConstants } from 'node:os'
 import { matchesClaimFilter, validateClaimInput, type ClaimFilter } from '../src/domain/claims'
 import {
   countPoliciesInForce,
@@ -37,17 +38,45 @@ export const MIN_API_TOKEN_LENGTH = 32
 const DEFAULT_RATE_LIMIT = { windowMs: 60_000, max: 120 }
 const DEFAULT_MAX_BODY_BYTES = 64 * 1024
 
+function errorDiagnostics(error: unknown) {
+  if (!(error instanceof Error)) {
+    return { errorType: 'unknown' }
+  }
+  const errorType = ['Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError', 'URIError', 'EvalError'].includes(
+    error.name,
+  )
+    ? error.name
+    : 'Error'
+  const code = (error as NodeJS.ErrnoException).code
+  const location = error.stack
+    ?.split('\n')
+    .map((line) => line.match(/(?:^|\/)(server\/(?:app|store)\.ts|dist-server\/main\.js):(\d{1,9}):(\d{1,9})(?:\)|$)/))
+    .find((match) => match !== null)
+  return {
+    errorType,
+    ...(typeof code === 'string' && Object.hasOwn(osConstants.errno, code) ? { errorCode: code } : {}),
+    ...(location ? { errorLocation: `${location[1]}:${location[2]}:${location[3]}` } : {}),
+  }
+}
+
 /** Answered as JSON with a status code; thrown to end a request early. */
 class HttpError extends Error {
   readonly status: number
   readonly errors: string[]
   readonly headers: Record<string, string>
+  readonly saveDiagnostics?: ReturnType<typeof errorDiagnostics>
 
-  constructor(status: number, errors: string[], headers: Record<string, string> = {}) {
+  constructor(
+    status: number,
+    errors: string[],
+    headers: Record<string, string> = {},
+    saveDiagnostics?: ReturnType<typeof errorDiagnostics>,
+  ) {
     super(errors[0])
     this.status = status
     this.errors = errors
     this.headers = headers
+    this.saveDiagnostics = saveDiagnostics
   }
 }
 
@@ -246,8 +275,12 @@ export async function createApi(options: ApiOptions) {
     try {
       await store.save(next)
     } catch (error) {
-      console.error('Could not save the platform state', error)
-      throw new HttpError(503, ['The change could not be saved. Try again later.'])
+      throw new HttpError(
+        503,
+        ['The change could not be saved. Try again later.'],
+        {},
+        errorDiagnostics(error),
+      )
     }
     state = next
   }
@@ -577,14 +610,19 @@ export async function createApi(options: ApiOptions) {
   }
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const headers: Record<string, string> = {}
+    const requestId = randomUUID()
+    const startedAt = Date.now()
+    let routeName = 'unmatched'
+    const headers: Record<string, string> = { 'X-Request-Id': requestId }
     const origin = request.headers.origin
     if (origin && allowedOrigins.has(origin)) {
       headers['Access-Control-Allow-Origin'] = origin
+      headers['Access-Control-Expose-Headers'] = 'X-Request-Id'
       headers.Vary = 'Origin'
     }
     try {
       if (request.method === 'OPTIONS') {
+        routeName = 'OPTIONS'
         if (headers['Access-Control-Allow-Origin']) {
           headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE'
           headers['Access-Control-Allow-Headers'] = 'Authorization, Content-Type'
@@ -610,6 +648,7 @@ export async function createApi(options: ApiOptions) {
       if (matching.length === 0) {
         throw new HttpError(404, ['There is nothing at this address.'])
       }
+      routeName = matching[0].route.pattern.source
       const found = matching.find(({ route }) => route.method === request.method)
       if (!found) {
         throw new HttpError(405, ['This method is not allowed here.'], {
@@ -617,6 +656,7 @@ export async function createApi(options: ApiOptions) {
         })
       }
       const { route, match } = found
+      routeName = route.pattern.source
       if (!route.isPublic && !tokenMatches(expectedToken, request.headers.authorization)) {
         throw new HttpError(401, ['Send a valid API token in the Authorization header.'], {
           'WWW-Authenticate': 'Bearer',
@@ -630,11 +670,40 @@ export async function createApi(options: ApiOptions) {
       send(response, reply.status, reply.body, headers)
     } catch (error) {
       if (error instanceof HttpError) {
+        if (error.saveDiagnostics) {
+          console.error(
+            JSON.stringify({
+              level: 'error',
+              event: 'state_save_failed',
+              requestId,
+              ...error.saveDiagnostics,
+            }),
+          )
+        }
         send(response, error.status, { errors: error.errors }, { ...headers, ...error.headers })
         return
       }
-      console.error('Request failed', error)
+      console.error(
+        JSON.stringify({
+          level: 'error',
+          event: 'request_failed',
+          requestId,
+          ...errorDiagnostics(error),
+        }),
+      )
       send(response, 500, { errors: ['Something went wrong. Try again later.'] }, headers)
+    } finally {
+      console.info(
+        JSON.stringify({
+          level: response.statusCode >= 500 ? 'error' : 'info',
+          event: 'http_request',
+          requestId,
+          method: request.method,
+          route: routeName,
+          statusCode: response.statusCode,
+          durationMs: Date.now() - startedAt,
+        }),
+      )
     }
   }
 

@@ -1,21 +1,22 @@
 # Security Policy
 
-## Supported Versions
+## Supported versions
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
+| Version | Supported |
+| --- | --- |
+| 0.1.x | Yes |
+| < 0.1 | No |
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+## Reporting a vulnerability
 
-## Reporting a Vulnerability
+Please report vulnerabilities privately using
+[GitHub's private vulnerability reporting](https://github.com/charles2ke/Advantage/security/advisories/new).
+Do not report security issues in public issues or pull requests. Include the affected version,
+steps to reproduce, and any relevant impact. Do not include real customer data or secrets.
 
-Use this section to tell people how to report a vulnerability.
+We aim to acknowledge reports within five business days and will coordinate investigation,
+remediation and disclosure with the reporter. If private vulnerability reporting is unavailable,
+contact the repository owner privately through GitHub.
 
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+Advantage is a demonstration platform and must not be used to process real insurance applications
+or customer data.
