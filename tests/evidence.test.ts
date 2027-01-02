@@ -1,7 +1,9 @@
 import 'fake-indexeddb/auto'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { IDBFactory } from 'fake-indexeddb'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   clearEvidence,
+  clearAccountEvidence,
   encryptAllEvidence,
   keepOnlyEvidence,
   readEvidence,
@@ -31,6 +33,30 @@ async function rawText(id: string): Promise<string> {
 
 describe('evidence files', () => {
   beforeEach(clearEvidence)
+
+  it('preserves existing files when upgrading the evidence database', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    try {
+      const database = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open('advantage.evidence.v1', 1)
+        request.onupgradeneeded = () => request.result.createObjectStore('files', { keyPath: 'id' })
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      await new Promise<void>((resolve, reject) => {
+        const transaction = database.transaction('files', 'readwrite')
+        transaction.objectStore('files').put({ id: 'legacy', data: new TextEncoder().encode('legacy').buffer })
+        transaction.oncomplete = () => resolve()
+        transaction.onabort = () => reject(transaction.error)
+      })
+      database.close()
+      expect(await (await readEvidence('legacy', '', null))?.text()).toBe('legacy')
+      await clearAccountEvidence('old-account')
+      await expect(saveEvidence('late', photo, null, () => true, 'old-account')).rejects.toThrow('account changed')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 
   it('keeps a file and gives it back with its type', async () => {
     await saveEvidence('a', photo, null)
@@ -69,6 +95,65 @@ describe('evidence files', () => {
 
     expect(await readEvidence('stale', '', null)).toBeNull()
     expect(await (await readEvidence('plain', '', null))?.text()).toBe('photo of the damage')
+  })
+
+  it('rejects a stale account write that finishes preparing after deletion', async () => {
+    let release!: (data: ArrayBuffer) => void
+    const file = new Blob(['private'])
+    file.arrayBuffer = () => new Promise((resolve) => { release = resolve })
+    const writing = saveEvidence('late', file, null, () => true, 'deleted-account')
+    await clearAccountEvidence('deleted-account')
+    release(new TextEncoder().encode('private').buffer)
+    await expect(writing).rejects.toThrow('account changed')
+    expect(await readEvidence('late', '', null)).toBeNull()
+    await clearEvidence()
+    await expect(saveEvidence('late', photo, null, () => true, 'deleted-account')).rejects.toThrow('account changed')
+    await saveEvidence('new', photo, null, () => true, 'new-account')
+    expect(await (await readEvidence('new', '', null))?.text()).toBe('photo of the damage')
+  })
+
+  it('rejects a write queued behind account deletion before deletion commits', async () => {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('advantage.evidence.v1')
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    const blocker = database.transaction(['files', 'deletedAccounts'], 'readwrite')
+    let release = false
+    const keepOpen = () => {
+      const request = blocker.objectStore('files').get('blocker')
+      request.onsuccess = () => { if (!release) keepOpen() }
+    }
+    keepOpen()
+    let signalDeletion!: () => void
+    let signalWrite!: () => void
+    const deletionQueued = new Promise<void>((resolve) => { signalDeletion = resolve })
+    const writeQueued = new Promise<void>((resolve) => { signalWrite = resolve })
+    const transaction = IDBDatabase.prototype.transaction
+    let queued = 0
+    const spy = vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function (...args) {
+      const result = transaction.apply(this, args)
+      if (args[1] === 'readwrite') {
+        queued += 1
+        if (queued === 1) signalDeletion()
+        if (queued === 2) signalWrite()
+      }
+      return result
+    })
+    try {
+      const deletion = clearAccountEvidence('queued-account')
+      await deletionQueued
+      const writing = saveEvidence('queued', photo, null, () => true, 'queued-account')
+      await writeQueued
+      release = true
+      await deletion
+      await expect(writing).rejects.toThrow('account changed')
+      expect(await readEvidence('queued', '', null)).toBeNull()
+    } finally {
+      release = true
+      spy.mockRestore()
+      database.close()
+    }
   })
 
   it('deletes files that no claim refers to', async () => {

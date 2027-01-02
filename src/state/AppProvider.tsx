@@ -6,7 +6,7 @@ import { AccountContext, type AccountContextValue } from './AccountContext'
 import { AppContext } from './AppContext'
 import { appReducer, type AppAction } from './appReducer'
 import {
-  clearEvidence,
+  clearAccountEvidence,
   encryptAllEvidence,
   isEvidenceSupported,
   keepOnlyEvidence,
@@ -63,6 +63,10 @@ async function readVault(dataKey: CryptoKey): Promise<AppState> {
 
 function sameAccount(a: Account | null, b: Account | null): boolean {
   return !!a && !!b && a.createdAt === b.createdAt && a.password.salt === b.password.salt
+}
+
+function evidenceAccountId(account: Account): string {
+  return JSON.stringify([account.createdAt, account.password.salt])
 }
 
 function sameRecoveryWrapper(a: Account | null, b: Account | null): boolean {
@@ -756,7 +760,7 @@ export function AppProvider({
         lifecycle.current += 1
         const generation = lifecycle.current
         try {
-          await clearEvidence()
+          await clearAccountEvidence(evidenceAccountId(expected))
           if (lifecycle.current !== generation || !sameAccount(loadAccount(storage), expected)) {
             throw new VaultError('The account changed during deletion. Try again.')
           }
@@ -892,7 +896,7 @@ export function AppProvider({
         const expected = accountRef.current
         const generation = lifecycle.current
         return id
-          ? saveEvidence(id, file, key, () => isEvidenceKeyCurrent(key, expected, generation))
+          ? saveEvidence(id, file, key, () => isEvidenceKeyCurrent(key, expected, generation), expected ? evidenceAccountId(expected) : undefined)
           : Promise.reject(new Error('This file has no identifier.'))
       },
       read: async (_claimId, { id, type }) =>

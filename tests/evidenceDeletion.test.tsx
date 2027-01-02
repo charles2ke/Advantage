@@ -14,9 +14,9 @@ vi.mock('../src/state/evidence', async (importOriginal) => {
   const evidence = await importOriginal<typeof import('../src/state/evidence')>()
   return {
     ...evidence,
-    clearEvidence: async () => {
+    clearAccountEvidence: async (accountId: string) => {
       await hooks.beforeClear?.()
-      return evidence.clearEvidence()
+      return evidence.clearAccountEvidence(accountId)
     },
   }
 })

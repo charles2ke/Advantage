@@ -7,6 +7,7 @@
 
 const DATABASE = 'advantage.evidence.v1'
 const STORE = 'files'
+const DELETED_ACCOUNTS = 'deletedAccounts'
 
 interface StoredFile {
   id: string
@@ -29,9 +30,14 @@ function open(): Promise<IDBDatabase> {
       reject(new EvidenceError('This browser cannot keep files.'))
       return
     }
-    const request = indexedDB.open(DATABASE, 1)
+    const request = indexedDB.open(DATABASE, 2)
     let blocked = false
-    request.onupgradeneeded = () => request.result.createObjectStore(STORE, { keyPath: 'id' })
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(STORE)) {
+        request.result.createObjectStore(STORE, { keyPath: 'id' })
+      }
+      request.result.createObjectStore(DELETED_ACCOUNTS)
+    }
     request.onsuccess = () => {
       if (blocked) request.result.close()
       else resolve(request.result)
@@ -51,12 +57,13 @@ async function run<T>(
     store: IDBObjectStore,
     done: (value: T) => void,
     fail: (reason?: unknown) => void,
+    deletedAccounts: IDBObjectStore,
   ) => void,
 ): Promise<T | undefined> {
   const database = await open()
   try {
     return await new Promise((resolve, reject) => {
-      const transaction = database.transaction(STORE, mode)
+      const transaction = database.transaction([STORE, DELETED_ACCOUNTS], mode)
       let result: T | undefined
       transaction.oncomplete = () => resolve(result)
       transaction.onabort = () => reject(transaction.error)
@@ -67,6 +74,7 @@ async function run<T>(
           result = value
         },
         reject,
+        transaction.objectStore(DELETED_ACCOUNTS),
       )
     })
   } finally {
@@ -100,15 +108,30 @@ export async function saveEvidence(
   file: Blob,
   key: CryptoKey | null,
   isCurrent?: () => boolean,
+  accountId?: string,
 ): Promise<void> {
   const data = await file.arrayBuffer()
   const stored: StoredFile = key ? await encrypt(id, data, key) : { id, data }
-  await run('readwrite', (store, _done, fail) => {
-    if (isCurrent && !isCurrent()) {
-      fail(new EvidenceError('The account changed before this file could be kept.'))
+  await run('readwrite', (store, _done, fail, deletedAccounts) => {
+    const put = () => {
+      if (isCurrent && !isCurrent()) {
+        fail(new EvidenceError('The account changed before this file could be kept.'))
+        return
+      }
+      store.put(stored)
+    }
+    if (!accountId) {
+      put()
       return
     }
-    store.put(stored)
+    const request = deletedAccounts.get(accountId)
+    request.onsuccess = () => {
+      if (request.result) {
+        fail(new EvidenceError('The account changed before this file could be kept.'))
+      } else {
+        put()
+      }
+    }
   })
 }
 
@@ -180,4 +203,11 @@ export async function keepOnlyEvidence(ids: Iterable<string>): Promise<void> {
 
 export async function clearEvidence(): Promise<void> {
   await run('readwrite', (store) => store.clear())
+}
+
+export async function clearAccountEvidence(accountId: string): Promise<void> {
+  await run('readwrite', (store, _done, _fail, deletedAccounts) => {
+    deletedAccounts.put(true, accountId)
+    store.clear()
+  })
 }

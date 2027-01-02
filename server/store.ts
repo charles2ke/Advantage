@@ -120,11 +120,46 @@ function isMissing(error: unknown): boolean {
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function strings(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((item) => typeof item === 'string') : []
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string')
+}
+
+function hasValidRecords<T>(value: unknown, records: T[]): boolean {
+  return value === undefined || (Array.isArray(value) && value.length === records.length)
+}
+
+function hasValidSequences(value: unknown): boolean {
+  if (value === undefined) return true
+  if (!isRecord(value)) return false
+  return ['quote', 'policy', 'claim'].every((name) => {
+    const counter = value[name]
+    return counter === undefined || (typeof counter === 'number' && Number.isSafeInteger(counter) && counter >= 0)
+  })
+}
+
+function hasValidBookCollections(value: Record<string, unknown>, state: AppState): boolean {
+  return (
+    hasValidRecords(value.quotes, state.quotes) &&
+    hasValidRecords(value.policies, state.policies) &&
+    hasValidRecords(value.claims, state.claims) &&
+    (value.dismissedNotifications === undefined || isStringArray(value.dismissedNotifications)) &&
+    hasValidSequences(value.sequences)
+  )
+}
+
+function isSession(value: unknown): value is Session {
+  return (
+    isRecord(value) &&
+    typeof value.tokenHash === 'string' &&
+    typeof value.expiresAt === 'string'
+  )
+}
+
+function isSessionArray(value: unknown): value is Session[] {
+  return Array.isArray(value) && value.every(isSession)
 }
 
 function readCustomer(value: unknown): Customer | undefined {
@@ -141,11 +176,15 @@ function readCustomer(value: unknown): Customer | undefined {
   ) {
     return undefined
   }
-  const { quotes, policies, claims, dismissedNotifications, sequences } = coerceState(value)
-  const sessions = (Array.isArray(value.sessions) ? value.sessions : []).filter(
-    (session): session is Session =>
-      isRecord(session) && typeof session.tokenHash === 'string' && typeof session.expiresAt === 'string',
-  )
+  const state = coerceState(value)
+  if (
+    !hasValidBookCollections(value, state) ||
+    (value.notified !== undefined && !isStringArray(value.notified)) ||
+    (value.sessions !== undefined && !isSessionArray(value.sessions))
+  ) {
+    return undefined
+  }
+  const sessions = value.sessions === undefined ? [] : value.sessions
   return {
     id,
     name,
@@ -153,18 +192,28 @@ function readCustomer(value: unknown): Customer | undefined {
     passwordHash,
     createdAt,
     sessions,
-    quotes,
-    policies,
-    claims,
-    dismissedNotifications,
-    notified: strings(value.notified),
-    sequences,
+    quotes: state.quotes,
+    policies: state.policies,
+    claims: state.claims,
+    dismissedNotifications: state.dismissedNotifications,
+    notified: value.notified === undefined ? [] : value.notified,
+    sequences: state.sequences,
   }
 }
 
-/** Reads saved data, or returns undefined when a customer in it cannot be read. */
+/** Reads saved data, or returns undefined when a collection or record cannot be read. */
 export function readServerState(value: Record<string, unknown>): ServerState | undefined {
+  if (!isRecord(value)) {
+    return undefined
+  }
   if (value.customers !== undefined && !Array.isArray(value.customers)) {
+    return undefined
+  }
+  const state = coerceState(value)
+  if (
+    !hasValidBookCollections(value, state) ||
+    (value.notified !== undefined && !isStringArray(value.notified))
+  ) {
     return undefined
   }
   const customers = (Array.isArray(value.customers) ? value.customers : []).map(readCustomer)
@@ -172,8 +221,8 @@ export function readServerState(value: Record<string, unknown>): ServerState | u
     return undefined
   }
   return reconcileSequences({
-    ...coerceState(value),
-    notified: strings(value.notified),
+    ...state,
+    notified: value.notified === undefined ? [] : value.notified,
     customers: customers as Customer[],
   })
 }

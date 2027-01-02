@@ -685,6 +685,124 @@ describe('fileStore', () => {
     expect(state?.sequences).toEqual({ quote: 8, policy: 12, claim: 5 })
   })
 
+  it.each([
+    ['quotes collection', { quotes: {} }],
+    ['quote record', { quotes: [null] }],
+    ['policy record', { policies: [null] }],
+    ['claim record', { claims: [null] }],
+    ['dismissed notification record', { dismissedNotifications: [null] }],
+    ['notification record', { notified: [null] }],
+    ['sequence collection', { sequences: [] }],
+    ['sequence counter', { sequences: { quote: -1 } }],
+    [
+      'customer session record',
+      {
+        customers: [
+          {
+            id: 'customer-1',
+            name: 'Ana',
+            email: 'ana@example.com',
+            passwordHash: 'hash',
+            createdAt: '2026-03-01T09:30:00.000Z',
+            sessions: [null],
+          },
+        ],
+      },
+    ],
+    [
+      'customer session collection',
+      {
+        customers: [
+          {
+            id: 'customer-1',
+            name: 'Ana',
+            email: 'ana@example.com',
+            passwordHash: 'hash',
+            createdAt: '2026-03-01T09:30:00.000Z',
+            sessions: {},
+          },
+        ],
+      },
+    ],
+    [
+      'customer book collection',
+      {
+        customers: [
+          {
+            id: 'customer-1',
+            name: 'Ana',
+            email: 'ana@example.com',
+            passwordHash: 'hash',
+            createdAt: '2026-03-01T09:30:00.000Z',
+            quotes: {},
+          },
+        ],
+      },
+    ],
+    [
+      'customer book record',
+      {
+        customers: [
+          {
+            id: 'customer-1',
+            name: 'Ana',
+            email: 'ana@example.com',
+            passwordHash: 'hash',
+            createdAt: '2026-03-01T09:30:00.000Z',
+            quotes: [null],
+          },
+        ],
+      },
+    ],
+    [
+      'customer sequence counter',
+      {
+        customers: [{
+          id: 'customer-1', name: 'Ana', email: 'ana@example.com',
+          passwordHash: 'hash', createdAt: '2026-03-01T09:30:00.000Z',
+          sequences: { quote: 'invalid' },
+        }],
+      },
+    ],
+  ])('refuses a malformed %s instead of dropping it', (_description, malformed) => {
+    expect(readServerState({ ...emptyState, ...malformed })).toBeUndefined()
+  })
+
+  it.each(['quotes', 'policies', 'claims'] as const)(
+    'rejects malformed %s in customer books without rewriting the file',
+    async (collection) => {
+      directory = await mkdtemp(join(tmpdir(), 'advantage-'))
+      const path = join(directory, 'data.json')
+      const raw = JSON.stringify({
+        ...emptyState,
+        customers: [{
+          id: 'customer-1', name: 'Ana', email: 'ana@example.com',
+          passwordHash: 'hash', createdAt: '2026-03-01T09:30:00.000Z',
+          [collection]: [{}],
+        }],
+      })
+      await writeFile(path, raw)
+      await expect(fileStore(path).load()).rejects.toThrow(/cannot be read/)
+      expect(await readFile(path, 'utf8')).toBe(raw)
+    },
+  )
+
+  it('continues reading legacy state with omitted optional collections', () => {
+    const legacy: Record<string, unknown> = { ...emptyState }
+    delete legacy.dismissedNotifications
+    delete legacy.customers
+    delete legacy.notified
+
+    expect(readServerState(legacy)).toMatchObject({
+      quotes: [],
+      policies: [],
+      claims: [],
+      dismissedNotifications: [],
+      notified: [],
+      customers: [],
+    })
+  })
+
   it('reconciles references in a large book without overflowing function arguments', () => {
     const quotes = Array.from({ length: 150_000 }, (_, index) => ({
       reference: `QT-${index + 1}`,
