@@ -28,12 +28,14 @@ const password = 'correct horse battery'
 const now = '2026-03-01T09:30:00.000Z'
 let url = ''
 let close: () => Promise<void>
+let clock: Date
 
 beforeEach(async () => {
+  clock = new Date(now)
   const { server } = await createApiServer({
     apiToken: 'operator-'.padEnd(48, 'x'),
     store: memoryStore(),
-    now: () => new Date(now),
+    now: () => clock,
     allowRegistration: true,
     loginLimit: { windowMs: 60_000, max: 100 },
   })
@@ -202,7 +204,6 @@ describe('connection to an API server', () => {
         policyId: 'p1',
         method: { type: 'bank_account', lastFour: '1234' },
       },
-      { type: 'notifications/dismissed', ids: ['seen'] },
     )
     const state = await fetchState(ana)
     expect(state.policies[0]).toMatchObject({
@@ -212,7 +213,6 @@ describe('connection to an API server', () => {
       endorsements: [{ id: 'e1' }],
     })
     expect(state.policies[0].billing!.instalments[1].paidAt).toBe(now)
-    expect(state.dismissedNotifications).toContain('seen')
 
     const others = await fetchState(ben)
     expect([others.quotes, others.policies, others.claims]).toEqual([[], [], []])
@@ -225,6 +225,19 @@ describe('connection to an API server', () => {
       agreedBalance: cancellation.balance,
     })
     expect((await fetchState(ana)).policies[0].status).toBe('cancelled')
+
+    await send(ana, { ...buy[0], id: 'q2' } as AppAction)
+    clock = new Date(new Date(now).getTime() + 25 * 24 * 60 * 60 * 1000)
+    const later = await signIn(url, 'ana@example.com', password)
+    const response = await fetch(`${url}/api/notifications`, {
+      headers: { Authorization: ['Bearer', later.token].join(' ') },
+    })
+    expect(response.status).toBe(200)
+    const { notifications } = await response.json()
+    const notification = notifications.find((item: { id: string }) => item.id === 'quote-expiring:q2')
+    expect(notification).toBeDefined()
+    await send(later, { type: 'notifications/dismissed', ids: [notification.id] })
+    expect((await fetchState(later)).dismissedNotifications).toContain(notification.id)
   })
 
   it('stores evidence, returns it to its owner and says null for a missing file', async () => {
