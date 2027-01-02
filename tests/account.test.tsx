@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -13,7 +13,7 @@ import { useEvidence } from '../src/state/EvidenceContext'
 import { usePendingEvidence } from '../src/state/pendingEvidence'
 import { clearEvidence, readEvidence } from '../src/state/evidence'
 import { emptyState, saveState, STORAGE_KEY, UNREADABLE_STORAGE_KEY } from '../src/state/storage'
-import { ACCOUNT_KEY, VAULT_KEY } from '../src/state/vault'
+import { ACCOUNT_KEY, createAccount as createVaultAccount, VAULT_KEY } from '../src/state/vault'
 
 const hooks = vi.hoisted(() => ({
   whileDeriving: undefined as (() => Promise<void>) | undefined,
@@ -98,6 +98,33 @@ function renderApp() {
     </AppProvider>,
   )
 }
+
+it('does not recreate plaintext after another tab creates an account', async () => {
+  let app!: ReturnType<typeof useApp>
+  let prepare!: () => Promise<void>
+  function Controls() {
+    const current = useApp()
+    useEffect(() => { app = current }, [current])
+    return null
+  }
+  render(
+    <AppProvider onPrepareToLeave={(callback) => { if (callback) prepare = callback }}>
+      <Controls />
+    </AppProvider>,
+  )
+  const { account } = await createVaultAccount('Other tab', PASSWORD)
+  localStorage.setItem(ACCOUNT_KEY, JSON.stringify(account))
+  localStorage.removeItem(STORAGE_KEY)
+  const change = {
+    type: 'settings/updated' as const,
+    settings: { ...emptyState.settings, brandName: 'Stale tab' },
+  }
+  await expect(app.dispatchAndWait(change)).rejects.toThrow()
+  await expect(prepare()).rejects.toThrow()
+  act(() => app.dispatch(change))
+  await waitFor(() => expect(app.saveFailed).toBe(true))
+  expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
+})
 
 function EvidenceRaceControls({
   file,

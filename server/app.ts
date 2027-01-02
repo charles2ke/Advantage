@@ -1330,6 +1330,13 @@ export async function createApi(options: ApiOptions) {
         await exclusive(async () => {
           revalidateSession(caller)
           const book = bookState(caller.customerId)
+          const validIds = new Set([
+            ...book.dismissedNotifications,
+            ...notificationsOn(book, now(), getMarket(book.settings.market).locale).map((item) => item.id),
+          ])
+          if (parsed.value.some((id) => !validIds.has(id))) {
+            throw new HttpError(422, ['One or more notifications are not available to dismiss.'])
+          }
           const next = appReducer(book, { type: 'notifications/dismissed', ids: parsed.value })
           if (next !== book) {
             await commit(withBook(caller.customerId, next))

@@ -178,7 +178,9 @@ export function AppProvider({
       // State read from storage is already saved, so nothing is waiting to be kept, and a
       // locked account has nothing to save.
       setSaveFailed(
-        state !== stateFromStorage.current && status === 'open' ? !saveState(state) : false,
+        state !== stateFromStorage.current && status === 'open'
+          ? !!loadAccount(browserStorage()) || !saveState(state)
+          : false,
       )
       return
     }
@@ -210,7 +212,7 @@ export function AppProvider({
     } while (queued !== dispatchQueue.current)
     const key = dataKey.current
     if (!accountRef.current) {
-      if (!saveState(stateRef.current)) {
+      if (loadAccount(browserStorage()) || !saveState(stateRef.current)) {
         throw new Error(
           'Your local changes could not be saved. Free up browser storage and try again, or save or discard them before signing in.',
         )
@@ -784,7 +786,9 @@ export function AppProvider({
               throw new Error('This change could not be applied. Refresh your records and try again.')
             }
             const saved =
-              mode === 'open' ? saveState(next) : await enqueueSave(next, key!)
+              mode === 'open'
+                ? !loadAccount(browserStorage()) && saveState(next)
+                : await enqueueSave(next, key!)
             if (
               !saved ||
               lifecycle.current !== generation ||

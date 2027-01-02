@@ -910,16 +910,40 @@ describe('Notifications', () => {
   })
 
   it('round trips customer dismissals and operator backup without truncating IDs', async () => {
-    const store = memoryStore()
+    const registration = memoryStore()
+    const first = await start({ store: registration })
+    const customer = await first.register('ana@example.com')
+    const seeded = appReducer(emptyState, {
+      type: 'quote/created',
+      id: 'quote-0',
+      input: { ...quoteRequest, productId: 'auto', existingPolicies: 0 },
+      now: new Date(clock.getTime() - 28 * MS_PER_DAY).toISOString(),
+    })
+    const quotes = Array.from({ length: 605 }, (_, index) => ({
+      ...seeded.quotes[0],
+      id: `quote-${index}`,
+      reference: `QT-AUTO-${String(index + 1).padStart(5, '0')}`,
+    }))
+    const store = memoryStore({
+      ...registration.saved,
+      quotes,
+      customers: registration.saved.customers!.map((account) => ({
+        ...account,
+        quotes: quotes.map((quote, index) => ({
+          ...quote,
+          reference: `QT-AUTO-${String(index + 606).padStart(5, '0')}`,
+        })),
+      })),
+    })
     const api = await start({ store })
-    const customer = await api.register('ana@example.com')
-    const ids = Array.from({ length: 605 }, (_, index) => `payment-missed:p:${index}`)
+    const customerCall = client(api.base, customer.token)
+    const ids = quotes.map((quote) => `quote-expiring:${quote.id}`)
     for (let index = 0; index < ids.length; index += 100) {
       const batch = { ids: ids.slice(index, index + 100) }
-      expect((await customer.call('POST', '/notifications/dismiss', batch)).status).toBe(204)
+      expect((await customerCall('POST', '/notifications/dismiss', batch)).status).toBe(204)
       expect((await api.operator('POST', '/notifications/dismiss', batch)).status).toBe(204)
     }
-    expect((await customer.call('GET', '/state')).body.state.dismissedNotifications).toEqual(ids)
+    expect((await customerCall('GET', '/state')).body.state.dismissedNotifications).toEqual(ids)
     const backup = (await api.operator('GET', '/backup')).body
     expect(backup.state.dismissedNotifications).toEqual(ids)
     expect((await api.operator('POST', '/backup', backup)).status).toBe(200)
@@ -927,6 +951,30 @@ describe('Notifications', () => {
     const restored = readServerState({ ...store.saved })!
     expect(restored.dismissedNotifications).toEqual(ids)
     expect(restored.customers?.[0].dismissedNotifications).toEqual(ids)
+  })
+
+  it('rejects unknown and other customers’ notifications without losing idempotent retries', async () => {
+    const api = await start()
+    const ana = await api.register('ana@example.com')
+    const ben = await api.register('ben@example.com')
+    await ana.call('POST', '/quotes', quoteRequest)
+    await ben.call('POST', '/quotes', quoteRequest)
+    clock = new Date(clock.getTime() + 25 * MS_PER_DAY)
+    const anaSession = (await api.anyone('POST', '/session', { email: 'ana@example.com', password })).body
+    const benSession = (await api.anyone('POST', '/session', { email: 'ben@example.com', password })).body
+    const anaCall = client(api.base, anaSession.token)
+    const benCall = client(api.base, benSession.token)
+    const anaId = (await anaCall('GET', '/notifications')).body.notifications[0].id
+    const benId = (await benCall('GET', '/notifications')).body.notifications[0].id
+    expect((await anaCall('POST', '/notifications/dismiss', { ids: [anaId, benId] })).status).toBe(422)
+    expect((await anaCall('GET', '/state')).body.state.dismissedNotifications).toEqual([])
+    expect((await anaCall('POST', '/notifications/dismiss', { ids: ['unrelated'] })).status).toBe(422)
+    expect((await anaCall('POST', '/notifications/dismiss', { ids: [anaId] })).status).toBe(204)
+    clock = new Date(clock.getTime() + 10 * MS_PER_DAY)
+    const retrySession = (await api.anyone('POST', '/session', { email: 'ana@example.com', password })).body
+    const retryCall = client(api.base, retrySession.token)
+    expect((await retryCall('POST', '/notifications/dismiss', { ids: [anaId] })).status).toBe(204)
+    expect((await retryCall('GET', '/state')).body.state.dismissedNotifications).toEqual([anaId])
   })
 
   it('lists reminders until they are dismissed', async () => {
