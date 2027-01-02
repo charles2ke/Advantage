@@ -101,7 +101,7 @@ function renderApp() {
 
 it('does not recreate plaintext after another tab creates an account', async () => {
   let app!: ReturnType<typeof useApp>
-  let prepare!: () => Promise<void>
+  let prepare!: () => Promise<() => void>
   function Controls() {
     const current = useApp()
     useEffect(() => { app = current }, [current])

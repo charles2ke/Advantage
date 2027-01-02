@@ -36,9 +36,9 @@ export function Providers({ children }: { children: ReactNode }) {
       if (leaveGuard.current === guard) leaveGuard.current = null
     }
   }, [])
-  const prepareLocalToLeave = useRef<(() => Promise<void>) | null>(null)
+  const prepareLocalToLeave = useRef<(() => Promise<() => void>) | null>(null)
   const registerPrepareToLeave = useCallback(
-    (prepare: (() => Promise<void>) | null) => {
+    (prepare: (() => Promise<() => void>) | null) => {
       prepareLocalToLeave.current = prepare
     },
     [],
@@ -102,13 +102,15 @@ export function Providers({ children }: { children: ReactNode }) {
       dismissProblem: () => setProblem(null),
       async signIn(url, email, password) {
         if (leaveGuard.current?.()) throw new Error(pendingFilesMessage)
-        await prepareLocalToLeave.current?.()
+        const confirmLeave = await prepareLocalToLeave.current?.()
         if (leaveGuard.current?.()) throw new Error(pendingFilesMessage)
+        confirmLeave?.()
         const next = await signIn(url, email, password)
         try {
           if (leaveGuard.current?.()) throw new Error(pendingFilesMessage)
-          await prepareLocalToLeave.current?.()
+          const confirmLeave = await prepareLocalToLeave.current?.()
           if (leaveGuard.current?.()) throw new Error(pendingFilesMessage)
+          confirmLeave?.()
         } catch (error) {
           await signOut(next).catch(() => undefined)
           throw error
@@ -118,13 +120,15 @@ export function Providers({ children }: { children: ReactNode }) {
       },
       async register(url, account) {
         if (leaveGuard.current?.()) throw new Error(pendingFilesMessage)
-        await prepareLocalToLeave.current?.()
+        const confirmLeave = await prepareLocalToLeave.current?.()
         if (leaveGuard.current?.()) throw new Error(pendingFilesMessage)
+        confirmLeave?.()
         const next = await register(url, account)
         try {
           if (leaveGuard.current?.()) throw new Error(pendingFilesMessage)
-          await prepareLocalToLeave.current?.()
+          const confirmLeave = await prepareLocalToLeave.current?.()
           if (leaveGuard.current?.()) throw new Error(pendingFilesMessage)
+          confirmLeave?.()
         } catch (error) {
           await signOut(next).catch(() => undefined)
           throw error

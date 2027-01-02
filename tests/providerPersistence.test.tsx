@@ -16,11 +16,14 @@ import type { QuoteInput } from '../src/domain/types'
 const remote = vi.hoisted(() => ({
   fetchState: vi.fn(),
   signIn: vi.fn(),
+  register: vi.fn(),
   signOut: vi.fn(),
 }))
 const encryption = vi.hoisted(() => ({
   gate: null as Promise<void> | null,
   entered: null as (() => void) | null,
+  issueGate: null as Promise<void> | null,
+  issueEntered: null as (() => void) | null,
 }))
 
 vi.mock('../src/state/remote', async (importOriginal) => {
@@ -44,6 +47,12 @@ vi.mock('../src/state/vault', async (importOriginal) => {
       }
       return sealed
     },
+    issueRecoveryKey: async (...args: Parameters<typeof actual.issueRecoveryKey>) => {
+      const issued = await actual.issueRecoveryKey(...args)
+      encryption.issueEntered?.()
+      await encryption.issueGate
+      return issued
+    },
   }
 })
 
@@ -64,16 +73,21 @@ const quoteInput: QuoteInput = {
 }
 
 function Harness() {
-  const { createAccount, status } = useAccount()
+  const { createAccount, status, newRecoveryKey, acknowledgeRecoveryKey, renewRecoveryKey } = useAccount()
   const { dispatch, dispatchAndWait } = useApp()
-  const { session, signIn } = useRemote()
+  const { session, signIn, register } = useRemote()
   const [problem, setProblem] = useState('')
+  const [created, setCreated] = useState(false)
   const [acknowledgement, setAcknowledgement] = useState('waiting')
   return (
     <>
-      <button type="button" onClick={() => void createAccount('Sam', password)}>
+      <button type="button" onClick={() => void createAccount('Sam', password).then(() => setCreated(true))}>
         Create local account
       </button>
+      <output data-testid="creation-finished">{created ? 'yes' : 'no'}</output>
+      <button type="button" onClick={acknowledgeRecoveryKey}>Acknowledge recovery key</button>
+      <button type="button" onClick={() => void renewRecoveryKey()}>Renew recovery key</button>
+      <output data-testid="recovery-key">{newRecoveryKey ?? ''}</output>
       <button
         type="button"
         onClick={() =>
@@ -83,6 +97,16 @@ function Harness() {
         }
       >
         Sign in online
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          void register('https://server.example', { name: 'Sam', email: 'sam@example.com', password }).catch((error) =>
+            setProblem(error instanceof Error ? error.message : 'failed'),
+          )
+        }
+      >
+        Register online
       </button>
       <button
         type="button"
@@ -193,8 +217,11 @@ afterEach(() => {
   vi.restoreAllMocks()
   encryption.gate = null
   encryption.entered = null
+  encryption.issueGate = null
+  encryption.issueEntered = null
   remote.fetchState.mockReset()
   remote.signIn.mockReset()
+  remote.register.mockReset()
   remote.signOut.mockReset()
 })
 
@@ -250,6 +277,101 @@ it('does not acknowledge a local non-claim change before it is persisted', async
   }
 })
 
+it.each([
+  ['Sign in online', 'signIn'],
+  ['Register online', 'register'],
+] as const)('blocks %s until the recovery key is acknowledged', async (button, method) => {
+  const user = userEvent.setup()
+  remote[method].mockResolvedValue({
+    url: 'https://server.example', token: 'online-token', expiresAt: '2099-01-01T00:00:00.000Z',
+    name: 'Sam', email: 'sam@example.com',
+  })
+  remote.fetchState.mockResolvedValue(emptyState)
+  render(<Providers><Harness /></Providers>)
+  await user.click(screen.getByRole('button', { name: 'Create local account' }))
+  await waitFor(() => expect(screen.getByTestId('recovery-key')).not.toBeEmptyDOMElement())
+  await waitFor(() => expect(screen.getByTestId('creation-finished')).toHaveTextContent('yes'))
+  const key = screen.getByTestId('recovery-key').textContent
+  await user.click(screen.getByRole('button', { name: button }))
+  expect(await screen.findByText(/acknowledge your recovery key before switching/i)).toBeInTheDocument()
+  expect(remote[method]).not.toHaveBeenCalled()
+  expect(screen.getByTestId('session-state')).toHaveTextContent('local')
+  expect(screen.getByTestId('recovery-key')).toHaveTextContent(key!)
+  await user.click(screen.getByRole('button', { name: 'Acknowledge recovery key' }))
+  await user.click(screen.getByRole('button', { name: button }))
+  await waitFor(() => expect(screen.getByTestId('session-state')).toHaveTextContent('online'))
+})
+
+it('keeps a recovery key issued while online authentication is pending', async () => {
+  const user = userEvent.setup()
+  let authenticate!: (value: object) => void
+  remote.signIn.mockImplementation(() => new Promise((resolve) => { authenticate = resolve }))
+  remote.signOut.mockResolvedValue(undefined)
+  render(<Providers><Harness /></Providers>)
+  await user.click(screen.getByRole('button', { name: 'Create local account' }))
+  await waitFor(() => expect(screen.getByTestId('recovery-key')).not.toBeEmptyDOMElement())
+  await waitFor(() => expect(screen.getByTestId('creation-finished')).toHaveTextContent('yes'))
+  await user.click(screen.getByRole('button', { name: 'Acknowledge recovery key' }))
+  await user.click(screen.getByRole('button', { name: 'Sign in online' }))
+  await waitFor(() => expect(remote.signIn).toHaveBeenCalledOnce())
+  await user.click(screen.getByRole('button', { name: 'Renew recovery key' }))
+  await waitFor(() => expect(screen.getByTestId('recovery-key')).not.toBeEmptyDOMElement())
+  const key = screen.getByTestId('recovery-key').textContent
+  authenticate({
+    url: 'https://server.example', token: 'online-token', expiresAt: '2099-01-01T00:00:00.000Z',
+    name: 'Sam', email: 'sam@example.com',
+  })
+  expect(await screen.findByText(/acknowledge your recovery key before switching/i)).toBeInTheDocument()
+  expect(screen.getByTestId('session-state')).toHaveTextContent('local')
+  expect(screen.getByTestId('recovery-key')).toHaveTextContent(key!)
+  expect(remote.signOut).toHaveBeenCalledOnce()
+})
+
+it('keeps a recovery key issued while the pre-switch save is in progress', async () => {
+  const user = userEvent.setup()
+  render(<Providers><Harness /></Providers>)
+  await user.click(screen.getByRole('button', { name: 'Create local account' }))
+  await waitFor(() => expect(screen.getByTestId('recovery-key')).not.toBeEmptyDOMElement())
+  await waitFor(() => expect(screen.getByTestId('creation-finished')).toHaveTextContent('yes'))
+  await user.click(screen.getByRole('button', { name: 'Acknowledge recovery key' }))
+  let release!: () => void
+  let started!: () => void
+  const saving = new Promise<void>((resolve) => { started = resolve })
+  encryption.gate = new Promise<void>((resolve) => { release = resolve })
+  encryption.entered = started
+  await user.click(screen.getByRole('button', { name: 'Sign in online' }))
+  await saving
+  await user.click(screen.getByRole('button', { name: 'Renew recovery key' }))
+  await waitFor(() => expect(screen.getByTestId('recovery-key')).not.toBeEmptyDOMElement())
+  const key = screen.getByTestId('recovery-key').textContent
+  release()
+  expect(await screen.findByText(/acknowledge your recovery key before switching/i)).toBeInTheDocument()
+  expect(screen.getByTestId('session-state')).toHaveTextContent('local')
+  expect(screen.getByTestId('recovery-key')).toHaveTextContent(key!)
+  expect(remote.signIn).not.toHaveBeenCalled()
+})
+
+it('blocks switching while a replacement recovery key is being issued', async () => {
+  const user = userEvent.setup()
+  render(<Providers><Harness /></Providers>)
+  await user.click(screen.getByRole('button', { name: 'Create local account' }))
+  await waitFor(() => expect(screen.getByTestId('creation-finished')).toHaveTextContent('yes'))
+  await user.click(screen.getByRole('button', { name: 'Acknowledge recovery key' }))
+  let release!: () => void
+  let started!: () => void
+  const issuing = new Promise<void>((resolve) => { started = resolve })
+  encryption.issueGate = new Promise<void>((resolve) => { release = resolve })
+  encryption.issueEntered = started
+  await user.click(screen.getByRole('button', { name: 'Renew recovery key' }))
+  await issuing
+  await user.click(screen.getByRole('button', { name: 'Sign in online' }))
+  expect(await screen.findByText(/wait for the recovery key operation/i)).toBeInTheDocument()
+  expect(remote.signIn).not.toHaveBeenCalled()
+  release()
+  await waitFor(() => expect(screen.getByTestId('recovery-key')).not.toBeEmptyDOMElement())
+  expect(screen.getByTestId('session-state')).toHaveTextContent('local')
+})
+
 it('waits for the post-auth encrypted save before switching to the server session', async () => {
   const user = userEvent.setup()
   let authenticate!: (session: {
@@ -276,6 +398,8 @@ it('waits for the post-auth encrypted save before switching to the server sessio
   await user.click(screen.getByRole('button', { name: 'Create local account' }))
   await waitFor(() => expect(loadAccount(localStorage)).not.toBeNull())
   await waitFor(() => expect(screen.getByTestId('local-status')).toHaveTextContent('unlocked'))
+  await waitFor(() => expect(screen.getByTestId('creation-finished')).toHaveTextContent('yes'))
+  await user.click(screen.getByRole('button', { name: 'Acknowledge recovery key' }))
   await user.click(screen.getByRole('button', { name: 'Sign in online' }))
   await waitFor(() => expect(remote.signIn).toHaveBeenCalledOnce())
 

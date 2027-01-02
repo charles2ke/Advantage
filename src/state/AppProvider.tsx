@@ -78,7 +78,7 @@ export function AppProvider({
   onPrepareToLeave,
 }: {
   children: ReactNode
-  onPrepareToLeave?: (prepare: (() => Promise<void>) | null) => void
+  onPrepareToLeave?: (prepare: (() => Promise<() => void>) | null) => void
 }) {
   const [account, setAccount] = useState<Account | null>(() => loadAccount(browserStorage()))
   const [state, reducerDispatch] = useReducer(appReducer, undefined, () =>
@@ -91,6 +91,15 @@ export function AppProvider({
   // Shown once after it is issued and never stored.
   const [newRecoveryKey, setNewRecoveryKeyState] = useState<string | null>(null)
   const newRecoveryKeyRef = useRef<string | null>(null)
+  const recoveryKeyWork = useRef(0)
+  const withRecoveryKeyWork = useCallback(async <T,>(work: () => Promise<T>): Promise<T> => {
+    recoveryKeyWork.current += 1
+    try {
+      return await work()
+    } finally {
+      recoveryKeyWork.current -= 1
+    }
+  }, [])
   const setNewRecoveryKey = useCallback((key: string | null) => {
     newRecoveryKeyRef.current = key
     setNewRecoveryKeyState(key)
@@ -210,11 +219,21 @@ export function AppProvider({
   }, [replaceState, setNewRecoveryKey])
 
   const prepareToLeave = useCallback(async () => {
+    const requireAcknowledgedRecoveryKey = () => {
+      if (newRecoveryKeyRef.current) {
+        throw new VaultError('Keep and acknowledge your recovery key before switching to an online account.')
+      }
+      if (recoveryKeyWork.current) {
+        throw new VaultError('Wait for the recovery key operation to finish before switching to an online account.')
+      }
+    }
+    requireAcknowledgedRecoveryKey()
     let queued: Promise<void>
     do {
       queued = dispatchQueue.current
       await queued
     } while (queued !== dispatchQueue.current)
+    requireAcknowledgedRecoveryKey()
     const key = dataKey.current
     if (!accountRef.current) {
       if (loadAccount(browserStorage()) || !saveState(stateRef.current)) {
@@ -222,7 +241,7 @@ export function AppProvider({
           'Your local changes could not be saved. Free up browser storage and try again, or save or discard them before signing in.',
         )
       }
-      return
+      return requireAcknowledgedRecoveryKey
     }
     if (!key) {
       throw new Error('Unlock your local data before switching to an online account.')
@@ -241,7 +260,8 @@ export function AppProvider({
         await queued
       } while (queued !== dispatchQueue.current)
       if (current === stateRef.current) {
-        return
+        requireAcknowledgedRecoveryKey()
+        return requireAcknowledgedRecoveryKey
       }
     }
     throw new Error('Your local account changed. Try again before switching to an online account.')
@@ -471,7 +491,8 @@ export function AppProvider({
   )
 
   const accountValue = useMemo<AccountContextValue>(
-    () => ({
+    () => {
+      const value: AccountContextValue = {
       status,
       account,
       async createAccount(name, password) {
@@ -754,7 +775,14 @@ export function AppProvider({
           deletingAccount.current = false
         }
       },
-    }),
+      }
+      return {
+        ...value,
+        createAccount: (...args) => withRecoveryKeyWork(() => value.createAccount(...args)),
+        renewRecoveryKey: () => withRecoveryKeyWork(() => value.renewRecoveryKey()),
+        recoverAccount: (...args) => withRecoveryKeyWork(() => value.recoverAccount(...args)),
+      }
+    },
     [
       account,
       discardAndLock,
@@ -768,6 +796,7 @@ export function AppProvider({
       status,
       unlockWith,
       updateAccount,
+      withRecoveryKeyWork,
     ],
   )
 
