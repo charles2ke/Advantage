@@ -82,7 +82,23 @@ export function findDate(text: string, locale = 'en-GB'): string | undefined {
 }
 
 const amountPattern = /\d[\d.,\p{Zs}]*/u
-const currencyAmountPattern = /(?:£|€|GBP|EUR)\s*(\d[\d.,\p{Zs}]*)/giu
+const currencyAmountPattern = /(?:£|\bGBP)\s*(\d[\d.,\p{Zs}]*)/giu
+const foreignCurrency = /[€$¥₹₣₽₺₩₴₿]|\b(?:EUR|USD|CAD|AUD|NZD|CHF|JPY|CNY|INR|euro|euros|dollar|dollars)\b/iu
+const foreignCurrencyBefore = /(?:[€$¥₹₣₽₺₩₴₿]|\b(?:EUR|USD|CAD|AUD|NZD|CHF|JPY|CNY|INR|euro|euros|dollar|dollars))\s*$/iu
+const foreignCurrencyAfter = /^\s*(?:[€$¥₹₣₽₺₩₴₿]|(?:EUR|USD|CAD|AUD|NZD|CHF|JPY|CNY|INR|euro|euros|dollar|dollars)\b)/iu
+const sterlingBefore = /(?:£|\bGBP)\s*$/iu
+const sterlingAfter = /^\s*(?:£|GBP\b)/iu
+
+function amountCurrency(text: string, start: number, end: number): 'foreign' | 'sterling' | 'unspecified' {
+  const before = text.slice(Math.max(0, start - 64), start)
+  const after = text.slice(end, end + 64)
+  if (
+    foreignCurrencyBefore.test(before.replace(sterlingBefore, '')) ||
+    foreignCurrencyAfter.test(after.replace(sterlingAfter, ''))
+  ) return 'foreign'
+  if (sterlingBefore.test(before) || sterlingAfter.test(after)) return 'sterling'
+  return 'unspecified'
+}
 
 function hasNumericContinuation(text: string, end: number): boolean {
   const suffix = text.slice(end, end + 16)
@@ -154,6 +170,7 @@ const labelledLine = /^\s*([a-z][a-z ()/.]{0,40}?)\s*:(.*)$/i
  */
 export function extractClaimDetails(text: string, policyNumbers: string[], locale = 'en-GB'): ClaimDetails {
   const details: ClaimDetails = {}
+  const containsForeignCurrency = foreignCurrency.test(text)
   const known = new Set(policyNumbers.map((number) => number.toUpperCase()))
   for (const match of text.matchAll(/\bADV-[A-Z]+-\d{6}\b/gi)) {
     const number = match[0].toUpperCase()
@@ -183,7 +200,10 @@ export function extractClaimDetails(text: string, policyNumbers: string[], local
     } else {
       const rank = amountLabels.findIndex((pattern) => pattern.test(label))
       const match = rank >= 0 && rank < amountRank ? amountPattern.exec(value) : null
+      const currency = match && amountCurrency(value, match.index, match.index + match[0].length)
       const amount = match &&
+        currency !== 'foreign' &&
+        (currency === 'sterling' || !containsForeignCurrency) &&
         !negativeAmountPrefix(value, match.index) &&
         !hasNumericContinuation(value, match.index + match[0].length)
         ? readAmount(match[0], locale)
@@ -200,6 +220,7 @@ export function extractClaimDetails(text: string, policyNumbers: string[], local
     // Without a labelled amount, the largest sum in the document is usually its total.
     for (const match of text.matchAll(currencyAmountPattern)) {
       const amount =
+        amountCurrency(text, match.index, match.index + match[0].length) === 'foreign' ||
         negativeAmountPrefix(text, match.index) || hasNumericContinuation(text, match.index + match[0].length)
           ? undefined
           : readAmount(match[1], locale)

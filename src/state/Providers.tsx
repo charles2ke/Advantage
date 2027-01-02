@@ -151,14 +151,21 @@ export function Providers({ children }: { children: ReactNode }) {
             snapshot = queue.current
             await snapshot
           } while (snapshot !== queue.current)
-          if (current.current?.token !== previous.token) {
+          if (current.current !== previous) {
             throw new Error('The account changed during sign-in. Try again.')
           }
           flushSync(() => change(next!, true))
           next = undefined
           setProblem(null)
+          // The replacement is active before the old token is revoked.
+          if (previous.token !== current.current?.token) {
+            await signOut(previous).catch(() => {
+              const warning = 'The previous online session could not be confirmed signed out and may remain active until it expires. Change that account’s password to sign out other sessions.'
+              setProblem((existing) => existing ? `${existing} ${warning}` : warning)
+            })
+          }
         } finally {
-          if (next && next.token !== current.current?.token) {
+          if (next && (next.url !== current.current?.url || next.token !== current.current?.token)) {
             await signOut(next).catch(() => undefined)
           }
           reauthenticating.current = false
