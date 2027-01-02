@@ -22,6 +22,7 @@ import {
   formatFileSize,
   formatWholeCurrency,
 } from '../domain/format'
+import { getMarket } from '../domain/markets'
 import { periodOn, termsOn } from '../domain/periods'
 import type { Claim, ClaimAttachment, ClaimStatus, Policy } from '../domain/types'
 import { createTextRecogniser } from '../integrations/ocr'
@@ -171,7 +172,7 @@ export function ClaimsPage() {
       if (read !== fileRead.current) {
         break
       }
-      const details = await readClaimFile(file, policyNumbers, recogniser.recognise)
+      const details = await readClaimFile(file, policyNumbers, recogniser.recognise, getMarket(state.settings.market).locale)
       for (const [key, value] of Object.entries(details) as [keyof ClaimDetails, never][]) {
         if (found[key] === undefined) {
           found[key] = value

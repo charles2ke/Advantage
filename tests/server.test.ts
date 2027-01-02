@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createApiServer, rateLimitKey, type ApiOptions } from '../server/app'
 import { fileStore, memoryStore, readServerState, type ServerState, type StateStore } from '../server/store'
+import { previewRenewal } from '../src/domain/policies'
 import { defaultSettings } from '../src/domain/settings'
 import { emptyState } from '../src/state/storage'
 
@@ -59,6 +60,7 @@ async function start(options: Partial<ApiOptions> = {}) {
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   return {
     store,
+    server,
     call: (path: string, init: RequestInit = {}) =>
       fetch(`${base}${path}`, { ...init, headers: { ...authorization, ...init.headers } }),
     raw: (path: string, init: RequestInit = {}) => fetch(`${base}${path}`, init),
@@ -290,6 +292,74 @@ describe('API server', () => {
       refund: preview.refund,
     })
     expect((await api.call(path, { method: 'POST', headers: json })).status).toBe(409)
+  })
+
+  it('accepts body-less renewals using current terms while validating supplied bodies', async () => {
+    const api = await start()
+    const { policy } = await buyPolicy(api, 'monthly')
+    const path = `/api/policies/${policy.policyNumber}/renew`
+    expect((await api.call(path, { method: 'POST' })).status).toBe(409)
+    clock = new Date('2027-02-20T09:30:00.000Z')
+
+    expect((await api.call(path, post({}))).status).toBe(422)
+    expect((await api.call(path, post(null))).status).toBe(422)
+    expect((await api.call(path, { method: 'POST', body: 'not json' })).status).toBe(415)
+    expect((await api.call(path, { method: 'POST', headers: json, body: '{' })).status).toBe(400)
+
+    const before = await (await api.call(`${path}/preview`, { method: 'POST' })).json()
+    expect((await api.call('/api/settings', post({ ...defaultSettings, monthlyLoading: 0.2 }, 'PUT'))).status).toBe(200)
+    expect((await api.call(path, post({ agreedPremium: before.preview }))).status).toBe(422)
+    const { preview } = await (await api.call(`${path}/preview`, { method: 'POST' })).json()
+    expect(preview.premium.monthly).not.toBe(before.preview.premium.monthly)
+    const renewed = await api.call(path, { method: 'POST', headers: json })
+    expect(renewed.status).toBe(200)
+    expect((await renewed.json()).policy).toMatchObject({
+      endDate: preview.endDate,
+      premium: preview.premium,
+    })
+    expect((await api.call(path, { method: 'POST' })).status).toBe(409)
+  })
+
+  it('uses the updated terms when a body-less renewal waits for another change', async () => {
+    const backing = memoryStore()
+    let pause = false
+    let saving!: () => void
+    let release!: () => void
+    const started = new Promise<void>((resolve) => { saving = resolve })
+    const blocked = new Promise<void>((resolve) => { release = resolve })
+    const store: StateStore = {
+      load: () => backing.load(),
+      save: async (state) => {
+        if (pause) {
+          pause = false
+          saving()
+          await blocked
+        }
+        await backing.save(state)
+      },
+    }
+    const api = await start({ store })
+    const { policy } = await buyPolicy(api, 'monthly')
+    clock = new Date('2027-02-20T09:30:00.000Z')
+    const settings = { ...defaultSettings, monthlyLoading: 0.2 }
+    const expected = previewRenewal(policy, { on: clock, settings, existingPolicies: 0 })
+    const path = `/api/policies/${policy.policyNumber}/renew`
+    pause = true
+    const update = api.call('/api/settings', post(settings, 'PUT'))
+    await started
+    const arrived = new Promise<void>((resolve) => {
+      api.server.prependOnceListener('request', () => resolve())
+    })
+    const renewal = api.call(path, { method: 'POST' })
+    try {
+      await arrived
+    } finally {
+      release()
+    }
+    expect((await update).status).toBe(200)
+    const response = await renewal
+    expect(response.status).toBe(200)
+    expect((await response.json()).policy.premium).toEqual(expected.premium)
   })
 
   it('confirms the monthly-loaded renewal breakdown and uses execution time for a lapsed renewal', async () => {

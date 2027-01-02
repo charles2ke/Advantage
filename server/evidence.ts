@@ -106,9 +106,9 @@ export function fileEvidenceStore(directory: string): EvidenceStore {
       }
     },
     async remove(key) {
+      const path = pathOf(key)
       try {
-        await readFile(pathOf(key))
-        await rm(pathOf(key), { force: true })
+        await rm(path)
         return true
       } catch (error) {
         if (hasCode(error, 'ENOENT')) {

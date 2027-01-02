@@ -108,7 +108,7 @@ const labelledLine = /^\s*([a-z][a-z ()/.]{0,40}?)\s*:(.*)$/i
  * invoice, a police report or the customer's own notes. Only policies the
  * customer holds are recognised.
  */
-export function extractClaimDetails(text: string, policyNumbers: string[]): ClaimDetails {
+export function extractClaimDetails(text: string, policyNumbers: string[], locale = 'en-GB'): ClaimDetails {
   const details: ClaimDetails = {}
   const known = new Set(policyNumbers.map((number) => number.toUpperCase()))
   for (const match of text.matchAll(/\bADV-[A-Z]+-\d{6}\b/gi)) {
@@ -133,7 +133,7 @@ export function extractClaimDetails(text: string, policyNumbers: string[]): Clai
     }
     const label = labelled[1].toLowerCase().replace(/\s+/g, ' ').replace(/\.$/, '').trim()
     if (!details.incidentDate && dateLabels.test(label)) {
-      details.incidentDate = findDate(value)
+      details.incidentDate = findDate(value, locale)
     } else if (!details.description && descriptionLabels.test(label)) {
       details.description = value.slice(0, MAX_DESCRIPTION_LENGTH)
     } else {
@@ -146,7 +146,7 @@ export function extractClaimDetails(text: string, policyNumbers: string[]): Clai
     }
   }
 
-  details.incidentDate ??= findDate(text)
+  details.incidentDate ??= findDate(text, locale)
   if (details.amountClaimed === undefined) {
     // Without a labelled amount, the largest sum in the document is usually its total.
     for (const match of text.matchAll(currencyAmountPattern)) {
@@ -479,6 +479,7 @@ export async function readClaimFile(
   file: File,
   policyNumbers: string[],
   recognise?: TextRecogniser,
+  locale = 'en-GB',
 ): Promise<ClaimDetails> {
   if (file.size > MAX_ATTACHMENT_BYTES) {
     return {}
@@ -499,7 +500,7 @@ export async function readClaimFile(
         }
         text = [text, ...pages].filter((page) => page.trim()).join('\n')
       }
-      return extractClaimDetails(text, policyNumbers)
+      return extractClaimDetails(text, policyNumbers, locale)
     }
     const isJpeg = file.type === 'image/jpeg' || hasExtension(file.name, ['.jpg', '.jpeg'])
     if (isJpeg || file.type.startsWith('image/')) {
@@ -507,7 +508,7 @@ export async function readClaimFile(
       details = incidentDate ? { incidentDate } : {}
       // A date written in the photo, as on a report, is better than the day it was photographed.
       return recognise
-        ? { ...details, ...extractClaimDetails(await recognise(file), policyNumbers) }
+        ? { ...details, ...extractClaimDetails(await recognise(file), policyNumbers, locale) }
         : details
     }
     if (
@@ -515,7 +516,7 @@ export async function readClaimFile(
       file.type === 'message/rfc822' ||
       hasExtension(file.name, ['.txt', '.csv', '.eml', '.md'])
     ) {
-      return extractClaimDetails(await file.text(), policyNumbers)
+      return extractClaimDetails(await file.text(), policyNumbers, locale)
     }
   } catch {
     // An unreadable file is still attached; it just fills nothing more in.

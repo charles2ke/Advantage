@@ -98,6 +98,14 @@ describe('findDate', () => {
 })
 
 describe('extractClaimDetails', () => {
+  it('uses the locale for labelled and unlabelled dates, defaulting to day-first', () => {
+    for (const text of ['Date of incident: 03/04/2026', 'The incident was on 03/04/2026']) {
+      expect(extractClaimDetails(text, policies, 'en-US').incidentDate).toBe('2026-03-04')
+      expect(extractClaimDetails(text, policies, 'en-GB').incidentDate).toBe('2026-04-03')
+      expect(extractClaimDetails(text, policies).incidentDate).toBe('2026-04-03')
+    }
+  })
+
   it('reads labelled fields from a document', () => {
     const text = [
       'Policy: adv-auto-000001',
@@ -220,6 +228,19 @@ describe('readPdfText with hostile files', () => {
 })
 
 describe('readClaimFile', () => {
+  it('passes the locale through text, PDF and recognised image files', async () => {
+    const text = 'Date of incident: 03/04/2026'
+    const note = new File([text], 'note.txt', { type: 'text/plain' })
+    const document = new File([pdf(`BT (${text}) Tj ET`, false)], 'report.pdf', { type: 'application/pdf' })
+    const photo = new File([jpegWithExif('2026:05:20 14:32:00')], 'report.jpg', { type: 'image/jpeg' })
+    for (const file of [note, document]) {
+      expect((await readClaimFile(file, policies, undefined, 'en-US')).incidentDate).toBe('2026-03-04')
+      expect((await readClaimFile(file, policies)).incidentDate).toBe('2026-04-03')
+    }
+    expect((await readClaimFile(photo, policies, async () => text, 'en-US')).incidentDate).toBe('2026-03-04')
+    expect((await readClaimFile(photo, policies, async () => text)).incidentDate).toBe('2026-04-03')
+  })
+
   it('fills in the claim from a PDF invoice', async () => {
     const file = new File([pdf(invoiceContent, true)], 'invoice.pdf', { type: 'application/pdf' })
 

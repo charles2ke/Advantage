@@ -292,6 +292,8 @@ function AccountDetails({ created }: { created: boolean }) {
   const [passkeyNotice, setPasskeyNotice] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
   const [locking, setLocking] = useState(false)
   const [lockFailed, setLockFailed] = useState(false)
   const [lockProblem, setLockProblem] = useState<string | null>(null)
@@ -344,6 +346,18 @@ function AccountDetails({ created }: { created: boolean }) {
     } catch (error) {
       setLockFailed(false)
       setLockProblem(message(error))
+    }
+  }
+
+  async function tryDelete() {
+    setDeleting(true)
+    setDeleteError(null)
+    try {
+      await deleteAccount()
+    } catch (error) {
+      setDeleteError(message(error))
+    } finally {
+      setDeleting(false)
     }
   }
 
@@ -451,12 +465,13 @@ function AccountDetails({ created }: { created: boolean }) {
             label="Confirm account deletion"
             actions={
               <>
-                <button type="button" className="button button--danger" onClick={deleteAccount}>
-                  Yes, delete my account and data
+                <button type="button" className="button button--danger" disabled={deleting} onClick={() => void tryDelete()}>
+                  {deleting ? 'Deleting…' : 'Yes, delete my account and data'}
                 </button>
                 <button
                   type="button"
                   className="button button--secondary"
+                  disabled={deleting}
                   onClick={() => setConfirmingDelete(false)}
                 >
                   Keep my account
@@ -464,6 +479,7 @@ function AccountDetails({ created }: { created: boolean }) {
               </>
             }
           >
+            {deleteError && <p className="alert alert--error" role="alert">{deleteError}</p>}
             <p>
               This cannot be undone. Download a backup from the admin portal first if you may need
               the data again.

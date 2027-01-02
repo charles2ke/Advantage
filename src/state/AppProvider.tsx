@@ -111,6 +111,7 @@ export function AppProvider({
   }, [reducerDispatch])
   const accountRef = useRef(account)
   const lifecycle = useRef(0)
+  const deletingAccount = useRef(false)
   // Encrypted saves run one after another so that an older one never lands last.
   const saving = useRef<Promise<void>>(Promise.resolve())
   const dispatchQueue = useRef<Promise<void>>(Promise.resolve())
@@ -133,7 +134,7 @@ export function AppProvider({
 
   const isEvidenceKeyCurrent = useCallback(
     (key: CryptoKey | null, expected: Account | null, generation: number) => {
-      if (lifecycle.current !== generation || dataKey.current !== key) {
+      if (deletingAccount.current || lifecycle.current !== generation || dataKey.current !== key) {
         return false
       }
       const stored = loadAccount(browserStorage())
@@ -705,19 +706,37 @@ export function AppProvider({
         requireNoPendingFiles()
         flushSync(discardAndLock)
       },
-      deleteAccount() {
-        lifecycle.current += 1
-        accountRef.current = null
-        dataKey.current = null
+      async deleteAccount() {
+        if (deletingAccount.current) {
+          throw new VaultError('Account deletion is already in progress.')
+        }
+        const expected = accountRef.current
         const storage = browserStorage()
-        storage?.removeItem(VAULT_KEY)
-        storage?.removeItem(ACCOUNT_KEY)
-        setAccount(null)
-        setUnlocked(false)
-        setNewRecoveryKey(null)
-        setSaveFailed(false)
-        clearEvidence().catch(() => undefined)
-        replaceState(emptyState)
+        if (!expected || !storage || !sameAccount(loadAccount(storage), expected)) {
+          throw new VaultError('The account could not be deleted. Check browser storage and try again.')
+        }
+        deletingAccount.current = true
+        lifecycle.current += 1
+        const generation = lifecycle.current
+        try {
+          await clearEvidence()
+          if (lifecycle.current !== generation || !sameAccount(loadAccount(storage), expected)) {
+            throw new VaultError('The account changed during deletion. Try again.')
+          }
+          storage.removeItem(VAULT_KEY)
+          storage.removeItem(ACCOUNT_KEY)
+          accountRef.current = null
+          dataKey.current = null
+          setAccount(null)
+          setUnlocked(false)
+          setNewRecoveryKey(null)
+          setSaveFailed(false)
+          replaceState(emptyState)
+        } catch {
+          throw new VaultError('The account or its claim files could not be deleted. Check browser storage and try again.')
+        } finally {
+          deletingAccount.current = false
+        }
       },
     }),
     [
@@ -831,9 +850,7 @@ export function AppProvider({
       read: async (_claimId, { id, type }) =>
         id && isEvidenceSupported() ? readEvidence(id, type, dataKey.current) : null,
       keepOnly: async (ids) => {
-        if (isEvidenceSupported()) {
-          await keepOnlyEvidence(ids)
-        }
+        await keepOnlyEvidence(ids)
       },
     }),
     [isEvidenceKeyCurrent],

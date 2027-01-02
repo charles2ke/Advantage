@@ -5,7 +5,7 @@ import { AppContext, type AppContextValue } from './AppContext'
 import { appReducer, type AppAction } from './appReducer'
 import { EvidenceContext, type EvidenceContextValue } from './EvidenceContext'
 import { ClaimDraftScopeProvider } from './ClaimDraftScopeProvider'
-import { ClaimReconciliationContext } from './pendingEvidence'
+import { ClaimReconciliationContext, ResolveUncertainClaimContext } from './pendingEvidence'
 import {
   downloadEvidence,
   discardEvidence,
@@ -63,6 +63,15 @@ function canReplayAcknowledged(action: AppAction | undefined): boolean {
     action.type === 'quote/discarded' ||
     action.type === 'policy/payment-method-set' ||
     action.type === 'notifications/dismissed'
+  )
+}
+
+function isAmbiguousWriteError(error: unknown): error is RemoteError {
+  return (
+    error instanceof RemoteError &&
+    (error.status === 0 ||
+      error.status === 408 ||
+      (error.status >= 500 && error.status < 600))
   )
 }
 
@@ -135,6 +144,22 @@ export function RemoteAppProvider({
     }
     if (matched.length) setReconciledClaims((current) => [...current, ...matched])
   }, [])
+
+  const resolveUncertainClaim = useCallback(async (id: string): Promise<boolean | null> => {
+    if (reconciledClaims.includes(id)) return true
+    const action = uncertainClaims.current.get(id)
+    if (!action) return false
+
+    const next = await fetchState(session)
+    if (activeToken.current !== session.token) {
+      throw new Error('The account changed before the claim could be checked.')
+    }
+
+    const exists = next.claims.some((claim) => uncertainClaimMatches(action, claim))
+    if (!exists) return null
+    reconcileClaims(next)
+    return true
+  }, [reconcileClaims, reconciledClaims, session])
 
   const report = useCallback(
     (error: unknown, preserveEditor = false) => {
@@ -215,8 +240,7 @@ export function RemoteAppProvider({
               refreshed = true
               if (
                 failed &&
-                requestError instanceof RemoteError &&
-                requestError.status === 0 &&
+                isAmbiguousWriteError(requestError) &&
                 action?.type === 'claim/created' &&
                 next?.claims.some((claim) => uncertainClaimMatches(action, claim))
               ) {
@@ -306,8 +330,7 @@ export function RemoteAppProvider({
         }
         if (
           failed &&
-          requestError instanceof RemoteError &&
-          requestError.status === 0 &&
+          isAmbiguousWriteError(requestError) &&
           action?.type === 'claim/created'
         ) {
           uncertainClaims.current.set(action.id, action)
@@ -510,9 +533,11 @@ export function RemoteAppProvider({
     <AppContext.Provider value={appValue}>
       <EvidenceContext.Provider value={evidenceValue}>
         <ClaimReconciliationContext.Provider value={reconciledClaims}>
-          <ClaimDraftScopeProvider scope={scope}>
-            {children}
-          </ClaimDraftScopeProvider>
+          <ResolveUncertainClaimContext.Provider value={resolveUncertainClaim}>
+            <ClaimDraftScopeProvider scope={scope}>
+              {children}
+            </ClaimDraftScopeProvider>
+          </ResolveUncertainClaimContext.Provider>
         </ClaimReconciliationContext.Provider>
       </EvidenceContext.Provider>
     </AppContext.Provider>

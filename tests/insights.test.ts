@@ -131,6 +131,9 @@ describe('markets', () => {
     }
     expect(postcodeError('SW1A 1AA', { market: 'US' })).toMatch(/ZIP code, such as 10001/)
     expect(postcodeError('', { market: 'DE' })).toMatch(/^Enter a Postcode/)
+    expect(postcodeError('', { market: 'IE' })).toBe('Enter an Eircode.')
+    expect(postcodeError('', { market: 'GB' })).toBe('Enter a postcode.')
+    expect(postcodeError('invalid', { market: 'IE' })).toBe('Enter a valid Eircode, such as D02 X285.')
   })
 
   it('turns the UK address lookup off elsewhere and writes dates locally', () => {

@@ -30,10 +30,17 @@ function open(): Promise<IDBDatabase> {
       return
     }
     const request = indexedDB.open(DATABASE, 1)
+    let blocked = false
     request.onupgradeneeded = () => request.result.createObjectStore(STORE, { keyPath: 'id' })
-    request.onsuccess = () => resolve(request.result)
+    request.onsuccess = () => {
+      if (blocked) request.result.close()
+      else resolve(request.result)
+    }
     request.onerror = () => reject(request.error)
-    request.onblocked = () => reject(new EvidenceError('The stored files are in use by another tab.'))
+    request.onblocked = () => {
+      blocked = true
+      reject(new EvidenceError('The stored files are in use by another tab.'))
+    }
   })
 }
 
@@ -172,7 +179,5 @@ export async function keepOnlyEvidence(ids: Iterable<string>): Promise<void> {
 }
 
 export async function clearEvidence(): Promise<void> {
-  if (isEvidenceSupported()) {
-    await run('readwrite', (store) => store.clear())
-  }
+  await run('readwrite', (store) => store.clear())
 }

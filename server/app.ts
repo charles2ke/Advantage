@@ -23,6 +23,7 @@ import {
   previewRenewal,
   renewalPreviewsMatch,
   type PolicyFilterStatus,
+  type RenewalPreview,
 } from '../src/domain/policies'
 import { policyPeriods } from '../src/domain/periods'
 import { quoteStatus, ratePremium } from '../src/domain/rating'
@@ -86,7 +87,7 @@ export interface ApiOptions {
 export const MIN_API_TOKEN_LENGTH = 32
 const DEFAULT_RATE_LIMIT = { windowMs: 60_000, max: 120 }
 const DEFAULT_LOGIN_LIMIT = { windowMs: 60_000, max: 10 }
-/** Attempts to sign in to one account before it has to wait, whoever sends them. */
+/** Attempts to sign in to one account from one client before it has to wait. */
 const ACCOUNT_LOGIN_LIMIT = { windowMs: 15 * 60_000, max: 20 }
 const DEFAULT_MAX_BODY_BYTES = 64 * 1024
 const SESSION_MS = 12 * 60 * 60 * 1000
@@ -938,13 +939,17 @@ export async function createApi(options: ApiOptions) {
     {
       method: 'POST',
       pattern: /^\/api\/policies\/([^/]+)\/renew$/,
-      handle: async ({ params, body, caller }) => {
+      isBodyOptional: true,
+      handle: async ({ params, body, hasBody, caller }) => {
         const { id } = findPolicy(caller, params[0])
-        const parsed = parseAgreedRenewal(await body())
-        if (!parsed.ok) {
-          unprocessable(parsed.errors)
+        let agreedPremium: RenewalPreview | undefined
+        if (hasBody) {
+          const parsed = parseAgreedRenewal(await body())
+          if (!parsed.ok) {
+            unprocessable(parsed.errors)
+          }
+          agreedPremium = parsed.value
         }
-        const agreedPremium = parsed.value
         let on = new Date(0)
         const next = await dispatch(
           caller,
@@ -964,7 +969,7 @@ export async function createApi(options: ApiOptions) {
               settings: current.settings,
               existingPolicies: countPoliciesInForce(current.policies, on, policy.id),
             })
-            if (!renewalPreviewsMatch(agreedPremium, preview)) {
+            if (agreedPremium !== undefined && !renewalPreviewsMatch(agreedPremium, preview)) {
               throw new HttpError(422, [
                 'The agreed renewal preview no longer matches the policy terms or premium. Preview renewal again.',
               ])
@@ -1396,7 +1401,7 @@ export async function createApi(options: ApiOptions) {
         const refused = () => new HttpError(401, ['That email address or password is not right.'])
         // Counted before the password is checked, so guesses sent together cannot slip past, and
         // for every address, so the limit does not reveal which ones have an account.
-        if (!limitAccount(email, Date.now()).allowed) {
+        if (!limitAccount(JSON.stringify([email, client]), Date.now()).allowed) {
           throw new HttpError(429, ['Too many attempts to sign in to this account. Try again in 15 minutes.'])
         }
         const customer = customers().find((candidate) => candidate.email === email)
@@ -1453,7 +1458,7 @@ export async function createApi(options: ApiOptions) {
         if (!parsed.ok) {
           unprocessable(parsed.errors)
         }
-        if (!limitAccount(customer.email, Date.now()).allowed) {
+        if (!limitAccount(JSON.stringify([customer.email, client]), Date.now()).allowed) {
           throw new HttpError(429, ['Too many attempts to sign in to this account. Try again in 15 minutes.'])
         }
         if (!(await checkPassword(parsed.value.currentPassword, customer.passwordHash))) {

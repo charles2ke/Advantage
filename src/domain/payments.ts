@@ -174,6 +174,26 @@ export function adjustBilling(
     left -= pence - Math.round(instalment.amount * 100)
     changed.set(instalment, { ...instalment, amount: pence / 100 })
   })
+  while (left < 0) {
+    const positive = remaining.filter(
+      (instalment) => (changed.get(instalment)?.amount ?? instalment.amount) > 0,
+    )
+    if (positive.length === 0) {
+      break
+    }
+    let redistributed = 0
+    positive.forEach((instalment, index) => {
+      const current = changed.get(instalment) ?? instalment
+      const currentPence = Math.round(current.amount * 100)
+      const pence = Math.max(0, currentPence + Math.trunc(left / (positive.length - index)))
+      left -= pence - currentPence
+      redistributed += pence - currentPence
+      changed.set(instalment, { ...current, amount: pence / 100 })
+    })
+    if (redistributed === 0) {
+      break
+    }
+  }
   const instalments = billing.instalments
     .map((instalment) => changed.get(instalment) ?? instalment)
     .filter((instalment) => instalment.paidAt || instalment.amount > 0)

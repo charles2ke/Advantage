@@ -4,6 +4,7 @@ import { LeaveGuardContext } from './leaveGuard'
 import {
   ClaimReconciliationContext,
   PendingEvidenceContext,
+  ResolveUncertainClaimContext,
   type PendingEvidence,
   type PendingEvidenceFile,
   type PendingClaimDraft,
@@ -23,8 +24,10 @@ function emptyScope(scope: string): ScopedEvidence {
 export function PendingEvidenceProvider({ scope, children }: { scope: string; children: ReactNode }) {
   const evidence = useEvidence()
   const reconciledClaims = useContext(ClaimReconciliationContext)
+  const resolveUncertainClaim = useContext(ResolveUncertainClaimContext)
   const [scoped, setScoped] = useState<ScopedEvidence>(() => emptyScope(scope))
   const active = useRef({ scope, pending: [] as PendingEvidence[], saving: new Set<string>(), replacing: false })
+  const autoDiscardAttempted = useRef(new Set<string>())
   const registerLeaveGuard = useContext(LeaveGuardContext)
   const visible = scoped.scope === scope ? scoped : emptyScope(scope)
   const { pending, discarded, acknowledged } = visible
@@ -32,6 +35,7 @@ export function PendingEvidenceProvider({ scope, children }: { scope: string; ch
   useLayoutEffect(() => {
     if (active.current.scope !== scope) {
       active.current = { scope, pending: [], saving: new Set(), replacing: false }
+      autoDiscardAttempted.current.clear()
       setScoped(emptyScope(scope))
     }
   }, [scope])
@@ -124,14 +128,6 @@ export function PendingEvidenceProvider({ scope, children }: { scope: string; ch
     }
   }, [evidence, scope])
 
-  useEffect(() => {
-    for (const item of pending) {
-      if (item.failure === 'claim' && reconciledClaims.includes(item.claimId)) {
-        save(item.claimId, item.files, Promise.resolve(), item.draft)
-      }
-    }
-  }, [pending, reconciledClaims, save])
-
   const discard = useCallback(async (claimId: string) => {
     const bucket = active.current
     if (bucket.scope !== scope || bucket.saving.has(claimId)) return
@@ -146,8 +142,28 @@ export function PendingEvidenceProvider({ scope, children }: { scope: string; ch
         ? { ...current, pending: bucket.pending }
         : current,
     )
+    let claimExists = item.acknowledged || item.failure === 'file'
     try {
-      if (item.failure === 'file' && evidence.discard) {
+      if (item.failure === 'claim') {
+        const resolution = await resolveUncertainClaim(claimId)
+        if (resolution === null) {
+          if (active.current !== bucket) return
+          bucket.saving.delete(claimId)
+          bucket.pending = bucket.pending.map((candidate) =>
+            candidate.claimId === claimId
+              ? { ...candidate, saving: false, discardRequested: true }
+              : candidate,
+          )
+          setScoped((current) =>
+            active.current === bucket && current.scope === scope
+              ? { ...current, pending: bucket.pending }
+              : current,
+          )
+          return
+        }
+        claimExists = resolution
+      }
+      if (claimExists && evidence.discard) {
         await Promise.all(
           item.files.map(({ attachment }) => evidence.discard!(claimId, attachment)),
         )
@@ -169,7 +185,13 @@ export function PendingEvidenceProvider({ scope, children }: { scope: string; ch
       bucket.saving.delete(claimId)
       bucket.pending = bucket.pending.map((candidate) =>
         candidate.claimId === claimId
-          ? { ...candidate, saving: false, failure: 'file', acknowledged: true }
+          ? {
+              ...candidate,
+              saving: false,
+              failure: claimExists ? 'file' : 'claim',
+              acknowledged: claimExists,
+              discardRequested: true,
+            }
           : candidate,
       )
       setScoped((current) =>
@@ -178,7 +200,20 @@ export function PendingEvidenceProvider({ scope, children }: { scope: string; ch
           : current,
       )
     }
-  }, [evidence, scope])
+  }, [evidence, resolveUncertainClaim, scope])
+
+  useEffect(() => {
+    for (const item of pending) {
+      if (item.discardRequested && reconciledClaims.includes(item.claimId)) {
+        if (!autoDiscardAttempted.current.has(item.claimId)) {
+          autoDiscardAttempted.current.add(item.claimId)
+          void discard(item.claimId)
+        }
+      } else if (item.failure === 'claim' && reconciledClaims.includes(item.claimId)) {
+        save(item.claimId, item.files, Promise.resolve(), item.draft)
+      }
+    }
+  }, [discard, pending, reconciledClaims, save])
 
   const value = useMemo(
     () => ({ pending, discarded, acknowledged, beginDataReplacement, isDataReplacementInProgress, save, discard }),

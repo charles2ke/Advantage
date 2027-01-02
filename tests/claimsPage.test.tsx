@@ -35,13 +35,13 @@ const input: QuoteInput = {
   existingPolicies: 0,
 }
 
-function renderClaimsPage() {
+function renderClaimsPage(market: 'GB' | 'US' = 'GB') {
   const now = new Date()
   const state = [
     { type: 'quote/created', id: 'quote-1', input, now: now.toISOString() } as const,
     { type: 'quote/accepted', id: 'policy-1', quoteId: 'quote-1', now: now.toISOString() } as const,
   ].reduce(appReducer, emptyState)
-  saveState(state, localStorage)
+  saveState({ ...state, settings: { ...state.settings, market } }, localStorage)
   return render(
     <AppProvider>
       <ClaimsPage />
@@ -63,6 +63,15 @@ async function submit(user: ReturnType<typeof userEvent.setup>) {
 describe('ClaimsPage evidence handling', () => {
   beforeEach(() => {
     evidence.save.mockReset().mockResolvedValue(undefined)
+  })
+
+  it('uses the configured market locale when reading an attachment', async () => {
+    const user = userEvent.setup()
+    renderClaimsPage('US')
+    const file = new File(['Date of incident: 03/04/2026'], 'report.txt', { type: 'text/plain' })
+    Object.defineProperty(file, 'text', { value: async () => 'Date of incident: 03/04/2026' })
+    await user.upload(screen.getByLabelText(/photos and documents/i), file)
+    await waitFor(() => expect(screen.getByLabelText('Date of the incident')).toHaveValue('2026-03-04'))
   })
 
   it('releases a removed file instead of saving it with the claim', async () => {

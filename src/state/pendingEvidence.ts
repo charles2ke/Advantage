@@ -2,6 +2,9 @@ import { createContext, useContext } from 'react'
 import type { ClaimAttachment } from '../domain/types'
 
 export const ClaimReconciliationContext = createContext<readonly string[]>([])
+export const ResolveUncertainClaimContext = createContext<(claimId: string) => Promise<boolean | null>>(
+  async () => false,
+)
 
 export interface PendingEvidenceFile {
   attachment: ClaimAttachment
@@ -21,6 +24,7 @@ export interface PendingEvidence {
   saving: boolean
   failure: 'claim' | 'file' | null
   acknowledged: boolean
+  discardRequested?: boolean
   draft?: PendingClaimDraft
 }
 

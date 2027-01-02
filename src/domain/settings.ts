@@ -140,7 +140,8 @@ export function postcodeError(
   const market = getMarket(settings.market)
   const trimmed = postcode.trim()
   if (!trimmed) {
-    return market.id === 'GB' ? 'Enter a postcode.' : `Enter a ${market.postcodeLabel}.`
+    const article = /^[aeiou]/i.test(market.postcodeLabel) ? 'an' : 'a'
+    return market.id === 'GB' ? 'Enter a postcode.' : `Enter ${article} ${market.postcodeLabel}.`
   }
   return market.postcodePattern && !market.postcodePattern.test(trimmed)
     ? `Enter a valid ${market.postcodeLabel}, such as ${market.postcodeExample}.`

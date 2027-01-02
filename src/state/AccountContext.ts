@@ -35,8 +35,8 @@ export interface AccountContextValue {
   lock: () => Promise<boolean>
   /** Rejects if claim files still need attention. */
   discardAndLock: () => void
-  /** Removes the account and every record encrypted with it. */
-  deleteAccount: () => void
+  /** Removes the account and every record encrypted with it, or rejects so deletion can be retried. */
+  deleteAccount: () => Promise<void>
 }
 
 const notReady = () => Promise.reject(new Error('Accounts are not available.'))
@@ -56,7 +56,7 @@ export const AccountContext = createContext<AccountContextValue>({
   acknowledgeRecoveryKey: () => undefined,
   lock: async () => false,
   discardAndLock: () => undefined,
-  deleteAccount: () => undefined,
+  deleteAccount: notReady,
 })
 
 export function useAccount(): AccountContextValue {

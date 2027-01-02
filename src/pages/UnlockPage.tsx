@@ -12,6 +12,8 @@ export function UnlockPage() {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [startingAgain, setStartingAgain] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
   const [recovering, setRecovering] = useState(false)
   const [recoveryKey, setRecoveryKey] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -58,6 +60,18 @@ export function UnlockPage() {
       }
       return 'That recovery key is not right, or it has already been used or replaced.'
     })
+  }
+
+  async function tryDelete() {
+    setDeleting(true)
+    setDeleteError(null)
+    try {
+      await deleteAccount()
+    } catch (caught) {
+      setDeleteError(caught instanceof Error ? caught.message : 'The account could not be deleted. Try again.')
+    } finally {
+      setDeleting(false)
+    }
   }
 
   const canUsePasskey = account.passkeys.length > 0 && isPasskeySupported()
@@ -184,12 +198,13 @@ export function UnlockPage() {
             label="Confirm starting again"
             actions={
               <>
-                <button type="button" className="button button--danger" onClick={deleteAccount}>
-                  Yes, delete the account and its data
+                <button type="button" className="button button--danger" disabled={deleting} onClick={() => void tryDelete()}>
+                  {deleting ? 'Deleting…' : 'Yes, delete the account and its data'}
                 </button>
                 <button
                   type="button"
                   className="button button--secondary"
+                  disabled={deleting}
                   onClick={() => setStartingAgain(false)}
                 >
                   Keep trying
@@ -197,6 +212,7 @@ export function UnlockPage() {
               </>
             }
           >
+            {deleteError && <p className="alert alert--error" role="alert">{deleteError}</p>}
             <p>
               The encrypted quotes, policies, claims and settings are deleted. A backup file can
               be restored afterwards from the admin portal.

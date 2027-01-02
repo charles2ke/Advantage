@@ -20,6 +20,7 @@ const remote = vi.hoisted(() => ({
   fetchState: vi.fn(),
   sendAction: vi.fn(),
   uploadEvidence: vi.fn(),
+  discardEvidence: vi.fn(),
 }))
 
 vi.mock('../src/state/remote', async (importOriginal) => {
@@ -29,6 +30,7 @@ vi.mock('../src/state/remote', async (importOriginal) => {
     fetchState: remote.fetchState,
     sendAction: remote.sendAction,
     uploadEvidence: remote.uploadEvidence,
+    discardEvidence: remote.discardEvidence,
   }
 })
 
@@ -225,7 +227,7 @@ function renderRemote({
 
 function PendingClaimHarness() {
   const { dispatchAndWait, retryRefresh } = useApp()
-  const { pending, save } = usePendingEvidence()
+  const { pending, save, discard } = usePendingEvidence()
   return (
     <>
       <output data-testid="pending-claim">{pending[0]?.failure ?? (pending[0] ? 'saving' : 'none')}</output>
@@ -246,6 +248,7 @@ function PendingClaimHarness() {
       }}>Submit pending claim</button>
       <button type="button" onClick={() => void retryRefresh()}>Refresh pending claim</button>
       <button type="button" onClick={() => pending[0] && save(pending[0].claimId, pending[0].files)}>Retry pending files</button>
+      <button type="button" onClick={() => pending[0] && void discard(pending[0].claimId)}>Discard pending claim</button>
     </>
   )
 }
@@ -291,6 +294,7 @@ afterEach(() => {
   remote.fetchState.mockReset()
   remote.sendAction.mockReset()
   remote.uploadEvidence.mockReset()
+  remote.discardEvidence.mockReset()
 })
 
 describe('remote records', () => {
@@ -563,42 +567,49 @@ describe('remote records', () => {
     await waitFor(() => expect(remote.sendAction).toHaveBeenCalledTimes(2))
   })
 
-  it('reconciles a lost claim response when the refreshed state contains the client claim id', async () => {
-    const user = userEvent.setup()
-    const quoted = appReducer(emptyState, {
-      type: 'quote/created', id: 'quote-1', input: quoteInput, now: '2026-02-28T09:30:00.000Z',
-    })
-    const initial = appReducer(quoted, {
-      type: 'quote/accepted', id: 'policy-1', quoteId: 'quote-1', now: '2026-02-28T09:30:00.000Z',
-    })
-    const saved = appReducer(initial, {
-      type: 'claim/created',
-      id: 'claim-uncertain',
-      input: {
-        policyNumber: 'ADV-AUTO-000001',
-        incidentDate: '2026-03-01',
-        description: 'The car was damaged in a collision on the road.',
-        amountClaimed: 500,
-        attachments: [],
-      },
-      now: '2026-03-01T09:30:00.000Z',
-    })
-    expect(saved.claims).toHaveLength(1)
-    remote.fetchState.mockResolvedValueOnce(initial).mockResolvedValueOnce(saved)
-    remote.sendAction.mockRejectedValueOnce(new RemoteError(0, 'response lost'))
+  it.each([0, 408, 500, 503])(
+    'reconciles an ambiguous claim response with status %i when refreshed state contains the client claim id',
+    async (status) => {
+      const user = userEvent.setup()
+      const quoted = appReducer(emptyState, {
+        type: 'quote/created', id: 'quote-1', input: quoteInput, now: '2026-02-28T09:30:00.000Z',
+      })
+      const initial = appReducer(quoted, {
+        type: 'quote/accepted', id: 'policy-1', quoteId: 'quote-1', now: '2026-02-28T09:30:00.000Z',
+      })
+      const saved = appReducer(initial, {
+        type: 'claim/created',
+        id: 'claim-uncertain',
+        input: {
+          policyNumber: 'ADV-AUTO-000001',
+          incidentDate: '2026-03-01',
+          description: 'The car was damaged in a collision on the road.',
+          amountClaimed: 500,
+          attachments: [],
+        },
+        now: '2026-03-01T09:30:00.000Z',
+      })
+      expect(saved.claims).toHaveLength(1)
+      remote.fetchState.mockResolvedValueOnce(initial).mockResolvedValueOnce(saved)
+      remote.sendAction.mockRejectedValueOnce(new RemoteError(status, 'response lost'))
 
-    renderRemote()
-    await waitFor(() => expect(remote.fetchState).toHaveBeenCalledTimes(1))
-    await user.click(screen.getByRole('button', { name: 'Acknowledge uncertain claim' }))
+      renderRemote()
+      await waitFor(() => expect(remote.fetchState).toHaveBeenCalledTimes(1))
+      await user.click(screen.getByRole('button', { name: 'Acknowledge uncertain claim' }))
 
-    await waitFor(() =>
-      expect(screen.getByTestId('acknowledgement')).toHaveTextContent('acknowledged'),
-    )
-  })
+      await waitFor(() =>
+        expect(screen.getByTestId('acknowledgement')).toHaveTextContent('acknowledged'),
+      )
+    },
+  )
 
   it.each([
     { status: 0, conflict: false, uploads: 1 },
+    { status: 408, conflict: false, uploads: 1 },
+    { status: 500, conflict: false, uploads: 1 },
+    { status: 503, conflict: false, uploads: 1 },
     { status: 0, conflict: true, uploads: 0 },
+    { status: 503, conflict: true, uploads: 0 },
     { status: 409, conflict: false, uploads: 0 },
   ])('reconciles pending files only after a later matching refresh ($status, $conflict)', async ({ status, conflict, uploads }) => {
     const user = userEvent.setup()
@@ -640,6 +651,55 @@ describe('remote records', () => {
       expect(remote.uploadEvidence).not.toHaveBeenCalled()
     }
     expect(remote.sendAction).toHaveBeenCalledTimes(1)
+  })
+
+  it('retains discard intent when checking an ambiguous claim fails, then removes files if it appears', async () => {
+    const user = userEvent.setup()
+    const quoted = appReducer(emptyState, {
+      type: 'quote/created', id: 'quote-1', input: quoteInput, now: '2026-02-28T09:30:00.000Z',
+    })
+    const initial = appReducer(quoted, {
+      type: 'quote/accepted', id: 'policy-1', quoteId: 'quote-1', now: '2026-02-28T09:30:00.000Z',
+    })
+    const saved = appReducer(initial, {
+      type: 'claim/created',
+      id: 'claim-uncertain',
+      input: {
+        policyNumber: 'ADV-AUTO-000001',
+        incidentDate: '2026-03-01',
+        description: 'The car was damaged in a collision on the road.',
+        amountClaimed: 500,
+        attachments: [{ id: 'file-1', name: 'receipt.txt', type: 'text/plain', size: 7 }],
+      },
+      now: '2026-03-01T09:30:00.000Z',
+    })
+    remote.fetchState.mockResolvedValueOnce(initial)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('still offline'))
+      .mockResolvedValueOnce(saved)
+    remote.sendAction.mockRejectedValueOnce(new RemoteError(503, 'server unavailable'))
+    remote.discardEvidence.mockResolvedValue(undefined)
+    render(
+      <RemoteAppProvider session={session} runInOrder={(request) => request()} onExpired={vi.fn()} onSignOut={vi.fn()} onProblem={vi.fn()}>
+        <PendingClaimHarness />
+      </RemoteAppProvider>,
+    )
+    await user.click(await screen.findByRole('button', { name: 'Submit pending claim' }))
+    await waitFor(() => expect(screen.getByTestId('pending-claim')).toHaveTextContent('claim'))
+
+    const fetchesBeforeDiscard = remote.fetchState.mock.calls.length
+    await user.click(screen.getByRole('button', { name: 'Discard pending claim' }))
+    await waitFor(() => expect(remote.fetchState.mock.calls.length).toBeGreaterThan(fetchesBeforeDiscard))
+    expect(screen.getByTestId('pending-claim')).toHaveTextContent('claim')
+    expect(remote.discardEvidence).not.toHaveBeenCalled()
+
+    const fetchesBeforeRetry = remote.fetchState.mock.calls.length
+    await user.click(screen.getByRole('button', { name: 'Refresh pending claim' }))
+    await waitFor(() => expect(remote.fetchState.mock.calls.length).toBeGreaterThan(fetchesBeforeRetry))
+    await waitFor(() => expect(remote.discardEvidence).toHaveBeenCalledOnce())
+    expect(remote.discardEvidence).toHaveBeenCalledWith(session, 'claim-uncertain', 'file-1')
+    expect(remote.uploadEvidence).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.getByTestId('pending-claim')).toHaveTextContent('none'))
   })
 
   it('keeps files retryable if an upload fails after late claim reconciliation', async () => {

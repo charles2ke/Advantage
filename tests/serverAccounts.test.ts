@@ -607,10 +607,10 @@ describe('Customer accounts', () => {
 
   it('limits password guesses by address and by account', async () => {
     const api = await start({ loginLimit: { windowMs: 60_000, max: 2 } })
-    const guess = () => api.anyone('POST', '/session', { email: 'ana@example.com', password: 'guess' })
-    expect((await guess()).status).toBe(401)
-    expect((await guess()).status).toBe(401)
-    expect((await guess()).status).toBe(429)
+    const guess = (email: string) => api.anyone('POST', '/session', { email, password: 'guess' })
+    expect((await guess('ana@example.com')).status).toBe(401)
+    expect((await guess('ben@example.com')).status).toBe(401)
+    expect((await guess('other@example.com')).status).toBe(429)
 
     const other = await start()
     await other.register('ana@example.com')
@@ -619,6 +619,31 @@ describe('Customer accounts', () => {
     }
     const right = await other.anyone('POST', '/session', { email: 'ana@example.com', password })
     expect(right.status).toBe(429)
+  })
+
+  it('limits each account per client without locking out other clients', async () => {
+    const api = await start({ trustProxy: true })
+    const ana = await api.register('ana@example.com')
+    const send = async (address: string, method: string, path: string, body: object, token?: string) =>
+      fetch(`${api.base}/api${path}`, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Forwarded-For': address,
+          ...(token ? { Authorization: ['Bearer', token].join(' ') } : {}),
+        },
+        body: JSON.stringify(body),
+      })
+    const login = { email: 'ANA@example.com', password: 'wrong password' }
+    const change = { currentPassword: 'wrong password', password: 'a new valid password' }
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      expect((await send('2001:db8:1:2::1', 'POST', '/session', login)).status).toBe(401)
+      expect((await send('2001:db8:1:2::2', 'PUT', '/account/password', change, ana.token)).status).toBe(403)
+    }
+    expect((await send('2001:db8:1:2::3', 'POST', '/session', { ...login, password })).status).toBe(429)
+    expect((await send('2001:db8:1:2::3', 'PUT', '/account/password', change, ana.token)).status).toBe(429)
+    expect((await send('2001:db8:1:3::1', 'PUT', '/account/password', change, ana.token)).status).toBe(403)
+    expect((await send('2001:db8:1:3::1', 'POST', '/session', { ...login, password })).status).toBe(201)
   })
 
   it('gives the operator every customer’s records', async () => {

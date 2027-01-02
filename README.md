@@ -345,7 +345,7 @@ monitoring are in place.
 | `GET /api/policies?status=&q=` | any | List and search policies |
 | `GET /api/policies/:policyNumber` | any | A policy and its claims |
 | `POST /api/policies/:policyNumber/cancel/preview`, `.../renew/preview` | any | Preview the cancellation balance or complete renewal terms and price |
-| `POST /api/policies/:policyNumber/cancel`, `.../renew` | any | Cancel with `{ "agreedBalance" }`, or renew with `{ "agreedPremium": <renewal preview> }` |
+| `POST /api/policies/:policyNumber/cancel`, `.../renew` | any | Cancel with `{ "agreedBalance" }`, or renew with `{ "agreedPremium": <renewal preview> }`; both also accept no body for legacy callers |
 | `POST /api/policies/:policyNumber/adjustments/preview`, `.../adjustments` | any | Preview a change, or confirm it with `{ "agreedPreview": <adjustment preview> }` |
 | `POST /api/policies/:policyNumber/payments`, `PUT .../payment-method` | any | Record a payment, or set the payment method |
 | `GET /api/notifications`, `POST /api/notifications/dismiss` | any | List reminders, or dismiss them |
