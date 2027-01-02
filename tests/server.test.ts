@@ -271,6 +271,27 @@ describe('API server', () => {
     ).toBe(409)
   })
 
+  it('accepts body-less cancellations while validating supplied agreements', async () => {
+    const api = await start()
+    const { policy } = await buyPolicy(api, 'monthly')
+    const path = `/api/policies/${policy.policyNumber}/cancel`
+    clock = new Date('2026-03-15T09:30:00.000Z')
+
+    expect((await api.call(path, post({}))).status).toBe(422)
+    expect((await api.call(path, post(null))).status).toBe(422)
+    expect((await api.call(path, { method: 'POST', body: 'not json' })).status).toBe(415)
+    expect((await api.call(path, { method: 'POST', headers: json, body: '{' })).status).toBe(400)
+
+    const { preview } = await (await api.call(`${path}/preview`, { method: 'POST' })).json()
+    const cancelled = await api.call(path, { method: 'POST' })
+    expect(cancelled.status).toBe(200)
+    expect((await cancelled.json()).policy).toMatchObject({
+      status: 'cancelled',
+      refund: preview.refund,
+    })
+    expect((await api.call(path, { method: 'POST', headers: json })).status).toBe(409)
+  })
+
   it('confirms the monthly-loaded renewal breakdown and uses execution time for a lapsed renewal', async () => {
     const api = await start()
     const { policy } = await buyPolicy(api, 'monthly')

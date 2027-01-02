@@ -131,6 +131,7 @@ interface RequestContext {
   caller: Caller
   /** Address of the client, for limiting attempts. */
   client: string
+  hasBody: boolean
   body: () => Promise<unknown>
   file: () => Promise<Buffer>
 }
@@ -887,13 +888,17 @@ export async function createApi(options: ApiOptions) {
     {
       method: 'POST',
       pattern: /^\/api\/policies\/([^/]+)\/cancel$/,
-      handle: async ({ params, body, caller }) => {
+      isBodyOptional: true,
+      handle: async ({ params, body, hasBody, caller }) => {
         const { id } = findPolicy(caller, params[0])
-        const parsed = parseAgreedBalance(await body())
-        if (!parsed.ok) {
-          unprocessable(parsed.errors)
+        let agreedBalance: number | undefined
+        if (hasBody) {
+          const parsed = parseAgreedBalance(await body())
+          if (!parsed.ok) {
+            unprocessable(parsed.errors)
+          }
+          agreedBalance = parsed.value
         }
-        const agreedBalance = parsed.value
         let on = new Date(0)
         const next = await dispatch(
           caller,
@@ -912,7 +917,7 @@ export async function createApi(options: ApiOptions) {
               }
             }
             const balance = cancellationBalance(policy, on, current.claims)
-            if (agreedBalance !== balance) {
+            if (agreedBalance !== undefined && agreedBalance !== balance) {
               throw new HttpError(422, [
                 'The agreed balance no longer matches the cancellation preview. Preview cancellation again.',
               ])
@@ -921,7 +926,7 @@ export async function createApi(options: ApiOptions) {
               type: 'policy/cancelled',
               policyId: id,
               now: on.toISOString(),
-              agreedBalance,
+              agreedBalance: balance,
             }
           },
           () => ['This policy has already been cancelled.'],
@@ -1666,6 +1671,7 @@ export async function createApi(options: ApiOptions) {
         query: url.searchParams,
         caller,
         client,
+        hasBody: hasBody(request),
         body: () =>
           route.isBodyOptional && !hasBody(request)
             ? Promise.resolve({})
