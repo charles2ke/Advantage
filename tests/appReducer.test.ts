@@ -10,6 +10,11 @@ import {
   type AppState,
 } from '../src/state/storage'
 import type { QuoteInput } from '../src/domain/types'
+import { notificationsOn } from '../src/domain/notifications'
+import { getMarket } from '../src/domain/markets'
+import { previewAdjustment } from '../src/domain/adjustments'
+import { cancellationBalance, previewRenewal } from '../src/domain/policies'
+import { activeNotifications } from '../src/state/selectors'
 
 const now = '2026-01-01T00:00:00.000Z'
 
@@ -133,6 +138,37 @@ describe('appReducer', () => {
     })
   })
 
+  it('rejects a local cancellation balance made stale by a claim in another tab', () => {
+    const beforeClaim = run(issued)
+    const previewedAt = '2026-02-11T00:00:00.000Z'
+    const agreedBalance = cancellationBalance(
+      beforeClaim.policies[0],
+      new Date(previewedAt),
+      beforeClaim.claims,
+    )
+    const changedElsewhere = appReducer(beforeClaim, claimFor('c1', 1200))
+    const cancelledAt = '2026-02-12T00:00:00.000Z'
+    const staleCancellation: AppAction = {
+      type: 'policy/cancelled',
+      policyId: 'p1',
+      now: cancelledAt,
+      agreedBalance,
+    }
+
+    expect(appReducer(changedElsewhere, staleCancellation)).toBe(changedElsewhere)
+
+    const freshBalance = cancellationBalance(
+      changedElsewhere.policies[0],
+      new Date(cancelledAt),
+      changedElsewhere.claims,
+    )
+    const cancelled = appReducer(changedElsewhere, {
+      ...staleCancellation,
+      agreedBalance: freshBalance,
+    })
+    expect(cancelled.policies[0].status).toBe('cancelled')
+  })
+
   it('renews a policy at the price worked out with the current settings', () => {
     const state = run(issued)
     const renewed = run([
@@ -149,6 +185,39 @@ describe('appReducer', () => {
     expect(
       appReducer(state, { type: 'policy/renewed', policyId: 'p1', now: '2026-06-01T00:00:00.000Z' }),
     ).toBe(state)
+  })
+
+  it('rejects a renewal preview priced before another local settings change', () => {
+    const state = run(issued)
+    const now = new Date('2026-12-20T00:00:00.000Z')
+    const agreedPremium = previewRenewal(state.policies[0], {
+      on: now,
+      settings: state.settings,
+      existingPolicies: 0,
+    })
+    const changedElsewhere = appReducer(state, {
+      type: 'settings/updated',
+      settings: { ...state.settings, taxRate: 0.2 },
+    })
+    const action: AppAction = {
+      type: 'policy/renewed',
+      policyId: 'p1',
+      now: now.toISOString(),
+      agreedPremium,
+    }
+
+    expect(appReducer(changedElsewhere, action)).toBe(changedElsewhere)
+
+    const currentPreview = previewRenewal(changedElsewhere.policies[0], {
+      on: now,
+      settings: changedElsewhere.settings,
+      existingPolicies: 0,
+    })
+    const renewed = appReducer(changedElsewhere, {
+      ...action,
+      agreedPremium: currentPreview,
+    })
+    expect(renewed.policies[0].premium).toEqual(currentPreview.premium)
   })
 
   it('records a claim against an existing policy and moves it through its lifecycle', () => {
@@ -223,6 +292,140 @@ describe('appReducer', () => {
     expect(state.claims).toHaveLength(0)
   })
 
+  it('changes a policy part way through, and refuses a change that is not valid', () => {
+    const before = run(issued)
+    const change = (excess: number): AppAction => ({
+      type: 'policy/adjusted',
+      id: 'e1',
+      policyId: 'p1',
+      change: { excess },
+      now: '2026-02-01T00:00:00.000Z',
+    })
+    const after = appReducer(before, change(150))
+
+    expect(after.policies[0].excess).toBe(150)
+    expect(after.policies[0].endorsements).toHaveLength(1)
+    expect(after.policies[0].endorsements?.[0]).toMatchObject({ id: 'e1', previousTerms: { excess: 75 } })
+    expect(appReducer(before, change(1))).toBe(before)
+    expect(appReducer(before, change(75))).toBe(before)
+  })
+
+  it('rejects an adjustment preview priced before another local settings change', () => {
+    const state = run(issued)
+    const now = new Date('2026-02-01T00:00:00.000Z')
+    const change = { excess: 150 }
+    const locale = getMarket(state.settings.market).locale
+    const agreedPreview = previewAdjustment(state.policies[0], change, {
+      now,
+      settings: state.settings,
+      claims: state.claims,
+      existingPolicies: 0,
+      locale,
+    })
+    const changedElsewhere = appReducer(state, {
+      type: 'settings/updated',
+      settings: { ...state.settings, taxRate: 0.2 },
+    })
+    const action: AppAction = {
+      type: 'policy/adjusted',
+      id: 'e1',
+      policyId: 'p1',
+      change,
+      now: now.toISOString(),
+      agreedPreview,
+    }
+
+    expect(appReducer(changedElsewhere, action)).toBe(changedElsewhere)
+
+    const currentPreview = previewAdjustment(changedElsewhere.policies[0], change, {
+      now,
+      settings: changedElsewhere.settings,
+      claims: changedElsewhere.claims,
+      existingPolicies: 0,
+      locale: getMarket(changedElsewhere.settings.market).locale,
+    })
+    const adjusted = appReducer(changedElsewhere, {
+      ...action,
+      agreedPreview: currentPreview,
+    })
+    expect(adjusted.policies[0].endorsements?.[0].chargedAmount).toBe(currentPreview.amount)
+  })
+
+  it('records a payment once and keeps the payment method', () => {
+    const monthly = run([
+      issued[0],
+      { type: 'quote/accepted', id: 'p1', quoteId: 'q1', now, frequency: 'monthly' },
+      { type: 'policy/payment-method-set', policyId: 'p1', method: { type: 'card', lastFour: '4242' } },
+    ])
+    const second = monthly.policies[0].billing!.instalments[1]
+    expect(second.paidAt).toBeUndefined()
+    const pay: AppAction = { type: 'payment/made', policyId: 'p1', instalmentId: second.id, now }
+    const paid = appReducer(monthly, pay)
+
+    expect(paid.policies[0].billing!.instalments[1]).toMatchObject({
+      paidAt: now,
+      paidWith: { type: 'card', lastFour: '4242' },
+    })
+    expect(appReducer(paid, pay)).toBe(paid)
+    expect(
+      appReducer(monthly, {
+        type: 'policy/payment-method-set',
+        policyId: 'p1',
+        method: { type: 'card', lastFour: '4242424242424242' },
+      }),
+    ).toBe(monthly)
+  })
+
+  it('remembers dismissed notifications', () => {
+    const dismiss: AppAction = { type: 'notifications/dismissed', ids: ['a', 'b'] }
+    const once = run([dismiss])
+    expect(once.dismissedNotifications).toEqual(expect.arrayContaining(['a', 'b']))
+    expect(appReducer(once, dismiss).dismissedNotifications).toHaveLength(2)
+  })
+
+  it('adds new dismissal IDs even when older persisted IDs contain duplicates', () => {
+    const state = { ...emptyState, dismissedNotifications: ['a', 'a'] }
+    const next = appReducer(state, { type: 'notifications/dismissed', ids: ['b', 'b'] })
+    expect(next.dismissedNotifications).toEqual(['a', 'b'])
+  })
+
+  it('retains indefinitely live claim and missed-payment dismissals past 500 and storage reload', () => {
+    const initial = run([...issued, claimFor('c1', 300), advance('in_review')])
+    const policy = initial.policies[0]
+    const state = {
+      ...initial,
+      policies: [{
+        ...policy,
+        billing: {
+          frequency: 'monthly' as const,
+          instalments: Array.from({ length: 501 }, (_, index) => ({
+            id: `instalment-${index}`,
+            description: 'Unpaid premium',
+            dueDate: now,
+            amount: 10,
+          })),
+        },
+      }],
+    }
+    const on = new Date('2028-01-01T00:00:00.000Z')
+    const notifications = notificationsOn(state, on)
+    const claim = notifications.find((item) => item.kind === 'claim-updated')!
+    const payments = notifications.filter((item) => item.kind === 'payment-missed')
+    expect(payments).toHaveLength(501)
+    let dismissed = appReducer(state, { type: 'notifications/dismissed', ids: [claim.id] })
+    for (let index = 0; index < payments.length; index += 100) {
+      dismissed = appReducer(dismissed, {
+        type: 'notifications/dismissed',
+        ids: payments.slice(index, index + 100).map((item) => item.id),
+      })
+    }
+    expect(dismissed.dismissedNotifications).toHaveLength(502)
+    expect(saveState(dismissed, localStorage)).toBe(true)
+    const restored = loadState(localStorage)
+    expect(activeNotifications(restored, on)).toEqual([])
+    expect(activeNotifications(restored, new Date('2038-01-01T00:00:00.000Z'))).toEqual([])
+  })
+
   it('clears everything on reset', () => {
     const state = run([
       { type: 'quote/created', id: 'q1', input: quoteInput, now },
@@ -239,6 +442,66 @@ describe('persistence', () => {
     saveState(state, localStorage)
 
     expect(loadState(localStorage)).toEqual(state)
+  })
+
+  it('round trips earlier periods, changes, payments and dismissed notifications', () => {
+    const storage = window.localStorage
+    const state = run([
+      {
+        ...issued[0],
+        input: { ...quoteInput, additionalPeople: [{ fullName: 'Jo Lee', dateOfBirth: '1991-02-03' }] },
+      } as AppAction,
+      {
+        type: 'quote/accepted',
+        id: 'p1',
+        quoteId: 'q1',
+        now,
+        frequency: 'monthly',
+        paymentMethod: { type: 'bank_account', lastFour: '1234' },
+      },
+      { type: 'policy/adjusted', id: 'e1', policyId: 'p1', change: { excess: 150 }, now: '2026-02-01T00:00:00.000Z' },
+      { type: 'policy/renewed', policyId: 'p1', now: '2026-12-20T00:00:00.000Z' },
+      { type: 'notifications/dismissed', ids: ['a'] },
+    ])
+    expect(state.policies[0].previousPeriods).toHaveLength(1)
+    expect(state.policies[0].additionalPeople).toHaveLength(1)
+    saveState(state, storage)
+    expect(loadState(storage)).toEqual(state)
+  })
+
+  it('accepts legacy endorsements without charged amounts and rejects malformed ones', () => {
+    const state = run([
+      ...issued,
+      {
+        type: 'policy/adjusted',
+        id: 'e1',
+        policyId: 'p1',
+        change: { excess: 150 },
+        now: '2026-02-01T00:00:00.000Z',
+      },
+    ])
+    const stored = state.policies[0]
+    const legacyEndorsement = { ...stored.endorsements![0] }
+    delete legacyEndorsement.chargedAmount
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ ...state, policies: [{ ...stored, endorsements: [legacyEndorsement] }] }),
+    )
+    expect(loadState(localStorage).policies).toHaveLength(1)
+
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        ...state,
+        policies: [
+          {
+            ...stored,
+            endorsements: [{ ...stored.endorsements![0], chargedAmount: 'not an amount' }],
+          },
+        ],
+      }),
+    )
+    expect(loadState(localStorage).policies).toHaveLength(0)
   })
 
   it('keeps the attachments on a claim and drops claims with invalid ones', () => {
@@ -352,6 +615,7 @@ describe('persistence', () => {
       claims: [],
       // The stored quote counter is invalid, so it restarts after the quote already issued.
       sequences: { quote: 1, policy: 1, claim: 0 },
+      dismissedNotifications: [],
     })
   })
 

@@ -1,7 +1,9 @@
 import { formatCurrency } from '../domain/format'
 import type { PremiumBreakdown } from '../domain/types'
+import { useApp } from '../state/AppContext'
 
 export function PremiumSummary({ premium }: { premium: PremiumBreakdown }) {
+  const { state } = useApp()
   return (
     <div>
       <div className="price-tag">
@@ -39,7 +41,7 @@ export function PremiumSummary({ premium }: { premium: PremiumBreakdown }) {
           <span>{formatCurrency(premium.netPremium)}</span>
         </li>
         <li>
-          <span>Insurance premium tax</span>
+          <span>{state.settings.taxLabel}</span>
           <span>{formatCurrency(premium.tax)}</span>
         </li>
         <li className="summary__total">

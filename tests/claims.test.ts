@@ -199,6 +199,29 @@ describe('claim limit for each period of cover', () => {
     )
   })
 
+  it('formats the remaining sum insured using an explicit market locale', () => {
+    const earlier = createClaim(claimInput({ amountClaimed: 15_000 }), policy, {
+      id: 'claim-1',
+      sequence: 1,
+      now,
+    })
+    const british = validateClaimInput(
+      claimInput({ amountClaimed: 6000 }),
+      policy,
+      now,
+      [earlier],
+      'en-GB',
+    )
+    const german = validateClaimInput(
+      claimInput({ amountClaimed: 6000 }),
+      policy,
+      now,
+      [earlier],
+      'de-DE',
+    )
+    expect(german[0]).not.toBe(british[0])
+  })
+
   it('says when the sum insured has been used up', () => {
     expect(
       validateClaimInput(claimInput({ amountClaimed: 100 }), policy, now, [

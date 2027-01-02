@@ -1,5 +1,7 @@
 import { integrationCatalog } from '../integrations/catalog'
 import { isSupportedBaseUrl } from '../integrations/http'
+import { isMarketId } from '../domain/markets'
+import { isPaymentMethod } from '../domain/payments'
 import {
   defaultSettings,
   isRate,
@@ -10,11 +12,18 @@ import {
 } from '../domain/settings'
 import type {
   Applicant,
+  Billing,
   Claim,
   ClaimAttachment,
   ClaimEvent,
   ClaimStatus,
+  CoverTerms,
+  Endorsement,
+  Instalment,
+  NamedPerson,
+  PaymentMethod,
   Policy,
+  PolicyPeriod,
   PolicyStatus,
   PremiumBreakdown,
   ProductId,
@@ -32,6 +41,8 @@ export interface AppState {
     policy: number
     claim: number
   }
+  /** Notifications the customer has dismissed, by id. */
+  dismissedNotifications: string[]
 }
 
 export const emptyState: AppState = {
@@ -40,6 +51,7 @@ export const emptyState: AppState = {
   policies: [],
   claims: [],
   sequences: { quote: 0, policy: 0, claim: 0 },
+  dismissedNotifications: [],
 }
 
 export const STORAGE_KEY = 'advantage.state.v1'
@@ -119,6 +131,15 @@ function isApplicant(value: unknown): value is Applicant {
   )
 }
 
+function isNamedPeople(value: unknown): value is NamedPerson[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (person) => isRecord(person) && isString(person.fullName) && isString(person.dateOfBirth),
+    )
+  )
+}
+
 function isPremiumBreakdown(value: unknown): value is PremiumBreakdown {
   return (
     isRecord(value) &&
@@ -143,7 +164,8 @@ function isQuoteInput(value: unknown): value is QuoteInput {
     isFiniteNumber(value.excess) &&
     isStringArray(value.coverageIds) &&
     isStringRecord(value.riskAnswers) &&
-    isFiniteNumber(value.existingPolicies)
+    isFiniteNumber(value.existingPolicies) &&
+    isOptional(value.additionalPeople, isNamedPeople)
   )
 }
 
@@ -172,6 +194,7 @@ function isClaimEvent(value: unknown): value is ClaimEvent {
 function isClaimAttachment(value: unknown): value is ClaimAttachment {
   return (
     isRecord(value) &&
+    isOptional(value.id, isString) &&
     isString(value.name) &&
     isString(value.type) &&
     isFiniteNumber(value.size) &&
@@ -185,6 +208,89 @@ function isClaimAttachments(value: unknown): value is ClaimAttachment[] {
 
 function isOptional<T>(value: unknown, guard: (candidate: unknown) => candidate is T): boolean {
   return value === undefined || guard(value)
+}
+
+function isDate(value: unknown): value is string {
+  return isString(value) && !Number.isNaN(new Date(value).getTime())
+}
+
+function isStoredPaymentMethod(value: unknown): value is PaymentMethod {
+  return (
+    isRecord(value) &&
+    isString(value.type) &&
+    isString(value.lastFour) &&
+    isPaymentMethod(value as unknown as PaymentMethod)
+  )
+}
+
+function isInstalment(value: unknown): value is Instalment {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.description) &&
+    isDate(value.dueDate) &&
+    isFiniteNumber(value.amount) &&
+    isOptional(value.paidAt, isDate) &&
+    isOptional(value.paidWith, isStoredPaymentMethod)
+  )
+}
+
+function isBilling(value: unknown): value is Billing {
+  return (
+    isRecord(value) &&
+    (value.frequency === 'annual' || value.frequency === 'monthly') &&
+    Array.isArray(value.instalments) &&
+    value.instalments.every(isInstalment)
+  )
+}
+
+function isCoverTerms(value: unknown): value is CoverTerms {
+  return (
+    isRecord(value) &&
+    isApplicant(value.holder) &&
+    isFiniteNumber(value.sumInsured) &&
+    isFiniteNumber(value.excess) &&
+    isStringArray(value.coverageIds) &&
+    isStringRecord(value.riskAnswers) &&
+    isOptional(value.additionalPeople, isNamedPeople) &&
+    isPremiumBreakdown(value.premium)
+  )
+}
+
+function isEndorsement(value: unknown): value is Endorsement {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isDate(value.at) &&
+    isDate(value.effectiveDate) &&
+    Array.isArray(value.changes) &&
+    value.changes.every(
+      (change) =>
+        isRecord(change) && isString(change.label) && isString(change.from) && isString(change.to),
+    ) &&
+    isCoverTerms(value.previousTerms) &&
+    isFiniteNumber(value.adjustment) &&
+    isOptional(value.chargedAmount, isFiniteNumber)
+  )
+}
+
+function isEndorsements(value: unknown): value is Endorsement[] {
+  return Array.isArray(value) && value.every(isEndorsement)
+}
+
+function isPreviousPeriods(value: unknown): value is PolicyPeriod[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (period) =>
+        isCoverTerms(period) &&
+        isRecord(period) &&
+        isDate(period.startDate) &&
+        isDate(period.endDate) &&
+        isOptional(period.endorsements, isEndorsements) &&
+        isOptional(period.billing, isBilling),
+    )
+  )
 }
 
 /** A policy as persisted: policies saved before risk answers were kept on them have none. */
@@ -206,6 +312,11 @@ function isStoredPolicy(value: unknown): value is StoredPolicy {
     isString(value.startDate) &&
     isString(value.endDate) &&
     isString(value.quoteReference) &&
+    isOptional(value.additionalPeople, isNamedPeople) &&
+    isOptional(value.endorsements, isEndorsements) &&
+    isOptional(value.billing, isBilling) &&
+    isOptional(value.previousPeriods, isPreviousPeriods) &&
+    isOptional(value.paymentMethod, isStoredPaymentMethod) &&
     isOptional(value.cancelledAt, isString) &&
     isOptional(value.refund, isFiniteNumber)
   )
@@ -255,6 +366,10 @@ export function coerceSettings(value: unknown): PlatformSettings {
       ? value.brandName
       : defaultSettings.brandName,
     supportEmail: coerceSupportEmail(value.supportEmail),
+    market: isMarketId(value.market) ? value.market : defaultSettings.market,
+    taxLabel: isString(value.taxLabel) && value.taxLabel.trim()
+      ? value.taxLabel
+      : defaultSettings.taxLabel,
     taxRate: isRateValue(value.taxRate) ? value.taxRate : defaultSettings.taxRate,
     monthlyLoading: isRateValue(value.monthlyLoading)
       ? value.monthlyLoading
@@ -346,6 +461,9 @@ export function coerceState(value: unknown): AppState {
         claims.map((claim) => claim.reference),
       ),
     },
+    dismissedNotifications: isStringArray(value.dismissedNotifications)
+      ? value.dismissedNotifications
+      : [],
   }
 }
 
@@ -412,15 +530,26 @@ export function loadState(storage: Storage | undefined = browserStorage()): AppS
 /**
  * Saves the state, returning false when it could not be kept (storage is full
  * or unavailable), so the customer can be warned before changes are lost.
+ * Only an explicitly confirmed clear may replace an unreadable original
+ * without keeping a recovery copy first.
  */
-export function saveState(state: AppState, storage: Storage | undefined = browserStorage()): boolean {
+export function saveState(
+  state: AppState,
+  storage: Storage | undefined = browserStorage(),
+  options?: { discardUnreadable?: boolean },
+): boolean {
   if (!storage) {
     return false
   }
   try {
     const serialised = JSON.stringify(state)
     const raw = storage.getItem(STORAGE_KEY)
-    if (raw !== null && isUnreadable(raw) && !keepUnreadable(storage, raw)) {
+    if (
+      !options?.discardUnreadable &&
+      raw !== null &&
+      isUnreadable(raw) &&
+      !keepUnreadable(storage, raw)
+    ) {
       return false
     }
     // Writing unchanged data would still notify every other open tab.

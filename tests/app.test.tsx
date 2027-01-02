@@ -1,4 +1,5 @@
-import { act, render, screen, within } from '@testing-library/react'
+import 'fake-indexeddb/auto'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../src/App'
@@ -6,6 +7,8 @@ import { formatCurrency } from '../src/domain/format'
 import type { Applicant, QuoteInput } from '../src/domain/types'
 import { appReducer, type AppAction } from '../src/state/appReducer'
 import { AppProvider } from '../src/state/AppProvider'
+import { EvidenceContext } from '../src/state/EvidenceContext'
+import { readEvidence } from '../src/state/evidence'
 import { createBackup } from '../src/state/backup'
 import {
   emptyState,
@@ -96,7 +99,8 @@ async function buyMotorPolicy(user: ReturnType<typeof userEvent.setup>) {
   await user.selectOptions(screen.getByLabelText(/claims in the last 5 years/i), 'none')
   await user.selectOptions(screen.getByLabelText(/overnight parking/i), 'driveway')
   await user.click(screen.getByRole('button', { name: /see my price/i }))
-  await user.click(screen.getByRole('button', { name: /buy this policy/i }))
+  await user.click(await screen.findByRole('button', { name: /buy this policy/i }))
+  expect(await screen.findByText(/is now active/i)).toBeInTheDocument()
 }
 
 describe('Advantage platform', () => {
@@ -586,12 +590,16 @@ describe('Handling claims', () => {
 
     await user.click(screen.getByRole('button', { name: /submit claim/i }))
 
-    expect(screen.getByText(/CLM-000001 submitted/i)).toBeInTheDocument()
+    expect(await screen.findByText(/CLM-000001 submitted/i)).toBeInTheDocument()
     expect(screen.queryByRole('list', { name: /attached files/i })).not.toBeInTheDocument()
     const card = screen.getByRole('article')
     expect(card).toHaveTextContent(/Photos and documents/)
     expect(card).toHaveTextContent(/report\.txt/)
     expect(card).not.toHaveTextContent(/damage\.png/)
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY)!) as AppState
+    const attachment = saved.claims[0].attachments![0]
+    const kept = await readEvidence(attachment.id!, attachment.type, null)
+    expect(await kept?.text()).toContain('Policy number: ADV-AUTO-000001')
   })
 
   it('refuses a file that is too large to attach', async () => {
@@ -730,27 +738,51 @@ describe('Keeping data safe', () => {
       }
       originalSetItem.call(this, key, value)
     })
-    async function cancelPolicy(index: number) {
-      await user.click(screen.getAllByRole('button', { name: 'Cancel policy' })[index])
-      const confirm = screen.getByRole('group', { name: /confirm cancellation/i })
-      await user.click(within(confirm).getByRole('button', { name: /yes, cancel/i }))
+    async function openCancellation() {
+      const cancel = screen.getAllByRole('button', { name: 'Cancel policy' })[0]
+      const card = cancel.closest('article')!
+      await user.click(cancel)
+      return card
+    }
+    async function submitCancellation(card: HTMLElement) {
+      const confirm = within(card).getByRole('group', { name: /confirm cancellation/i })
+      const submit = within(confirm).getByRole('button', { name: /yes, cancel/i })
+      await waitFor(() => expect(submit).toBeEnabled())
+      await user.click(submit)
+    }
+    async function expectCancelled(card: HTMLElement) {
+      expect(await within(card).findByRole('status')).toHaveTextContent(/policy cancelled/i)
     }
 
     try {
       renderApp()
       expect(screen.queryByText(/could not be saved/i)).not.toBeInTheDocument()
 
-      await cancelPolicy(0)
+      const first = await openCancellation()
+      await submitCancellation(first)
+      expect(await within(first).findByRole('alert')).toHaveTextContent(/could not be saved/i)
+      expect(within(first).queryByText(/policy cancelled/i)).not.toBeInTheDocument()
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).policies).toMatchObject([
+        { status: 'active' },
+        { status: 'active' },
+      ])
 
-      const warning = screen.getByText(/your latest changes could not be saved/i).closest('[role="alert"]')
+      const warning = (await screen.findByText(/your latest changes could not be saved/i))
+        .closest('[role="alert"]')
       expect(warning).toHaveTextContent(/download a backup/i)
       expect(within(warning as HTMLElement).getByRole('link', { name: /download a backup/i }))
         .toHaveAttribute('href', '#/admin')
 
       full = false
-      await cancelPolicy(0)
+      await submitCancellation(first)
+      await expectCancelled(first)
+      const second = await openCancellation()
+      await submitCancellation(second)
+      await expectCancelled(second)
 
-      expect(screen.queryByText(/could not be saved/i)).not.toBeInTheDocument()
+      await waitFor(() =>
+        expect(screen.queryByText(/could not be saved/i)).not.toBeInTheDocument(),
+      )
       expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}').policies).toMatchObject([
         { status: 'cancelled' },
         { status: 'cancelled' },
@@ -771,6 +803,28 @@ describe('Keeping data safe', () => {
     })
 
     expect(screen.getByText('ADV-AUTO-000001')).toBeInTheDocument()
+  })
+
+  it('refreshes the agreed cancellation balance after another tab changes claims', async () => {
+    const user = userEvent.setup()
+    const bought = buyPolicy('p1', daysAgo(20))
+    seed(bought, '/policies')
+    renderApp()
+
+    await user.click(screen.getByRole('button', { name: /cancel policy/i }))
+    const confirmation = screen.getByRole('group', { name: /confirm cancellation/i })
+    const initialPreview = confirmation.textContent
+
+    saveState(buildState([...bought, makeClaim('c1', 2400)]), localStorage)
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY }))
+    })
+
+    await user.click(within(confirmation).getByRole('button', { name: /yes, cancel/i }))
+
+    expect(await screen.findByText(/cancellation balance changed/i)).toBeInTheDocument()
+    expect(confirmation.textContent).not.toBe(initialPreview)
+    expect(screen.getByRole('button', { name: /cancel policy/i })).toBeInTheDocument()
   })
 
   it('restores a backup after showing what it contains', async () => {
@@ -809,5 +863,71 @@ describe('Keeping data safe', () => {
     await user.click(screen.getByRole('link', { name: /policies/i }))
 
     expect(screen.getByText('ADV-AUTO-000001')).toBeInTheDocument()
+  })
+
+  it('keeps claim files and the current data when a backup cannot be saved', async () => {
+    const user = userEvent.setup()
+    const current = seed(buyPolicy('p1', daysAgo(1)), '/admin')
+    const keepOnly = vi.fn(async () => undefined)
+    render(
+      <AppProvider>
+        <EvidenceContext.Provider value={{ save: async () => undefined, read: async () => null, keepOnly }}>
+          <App />
+        </EvidenceContext.Provider>
+      </AppProvider>,
+    )
+    const originalSetItem = Storage.prototype.setItem
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === STORAGE_KEY) throw new DOMException('Full', 'QuotaExceededError')
+      originalSetItem.call(this, key, value)
+    })
+    try {
+      const backupState = {
+        ...emptyState,
+        settings: { ...emptyState.settings, brandName: 'Restored Cover' },
+      }
+      const backup = createBackup(backupState, new Date('2026-03-01T09:30:00.000Z'))
+      await user.upload(
+        screen.getByLabelText(/restore from a backup file/i),
+        new File([backup], 'backup.json', { type: 'application/json' }),
+      )
+      const confirm = await screen.findByRole('group', { name: /confirm restore/i })
+      await user.click(within(confirm).getByRole('button', { name: /restore this backup/i }))
+
+      expect(await screen.findByText(/backup could not be saved/i)).toBeInTheDocument()
+      expect(screen.getByRole('group', { name: /confirm restore/i })).toBeInTheDocument()
+      expect(keepOnly).not.toHaveBeenCalled()
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).policies).toHaveLength(current.policies.length)
+    } finally {
+      setItem.mockRestore()
+    }
+  })
+
+  it('keeps claim files and data when clearing cannot be saved', async () => {
+    const user = userEvent.setup()
+    const current = seed(buyPolicy('p1', daysAgo(1)), '/admin')
+    const keepOnly = vi.fn(async () => undefined)
+    render(
+      <AppProvider>
+        <EvidenceContext.Provider value={{ save: async () => undefined, read: async () => null, keepOnly }}>
+          <App />
+        </EvidenceContext.Provider>
+      </AppProvider>,
+    )
+    const originalSetItem = Storage.prototype.setItem
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === STORAGE_KEY) throw new DOMException('Full', 'QuotaExceededError')
+      originalSetItem.call(this, key, value)
+    })
+    try {
+      await user.click(screen.getByRole('button', { name: 'Clear all data' }))
+      await user.click(screen.getByRole('button', { name: 'Yes, clear all data' }))
+
+      expect(await screen.findByText(/could not be saved as cleared/i)).toBeInTheDocument()
+      expect(keepOnly).not.toHaveBeenCalled()
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).policies).toHaveLength(current.policies.length)
+    } finally {
+      setItem.mockRestore()
+    }
   })
 })

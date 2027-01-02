@@ -6,9 +6,14 @@ import { coerceState, type AppState } from './storage'
  * All quotes, policies, claims and settings are encrypted with AES-256-GCM
  * under a random data key. The data key is never stored in the clear: it is
  * kept wrapped (encrypted) once with a key derived from the account password
- * (PBKDF2, SHA-256) and once for each passkey with a key derived from the
- * passkey's PRF output (HKDF, SHA-256). Without the password or one of the
- * passkeys the stored data cannot be read.
+ * (PBKDF2, SHA-256), once with a random recovery key shown to the customer
+ * (HKDF, SHA-256) and once for each passkey with a key derived from the
+ * passkey's PRF output (HKDF, SHA-256). Without one of these the stored data
+ * cannot be read.
+ *
+ * Changing the password or using the recovery key wraps the same data key
+ * again; the data is not encrypted afresh. The replaced wrapping is deleted,
+ * but a copy of it made earlier would still open with its old secret.
  */
 
 export const ACCOUNT_KEY = 'advantage.account.v1'
@@ -19,6 +24,11 @@ export const MIN_PASSWORD_LENGTH = 12
 
 const VAULT_VERSION = 1
 const PASSKEY_INFO = 'advantage passkey data key'
+const RECOVERY_INFO = 'advantage recovery data key'
+/** 160 random bits, which need no slow key derivation to resist guessing. */
+const RECOVERY_BYTES = 20
+/** Crockford's base 32, which leaves out letters that look like digits. */
+const RECOVERY_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 
 /** A key or record encrypted with AES-GCM, as base64 text. */
 interface Sealed {
@@ -43,6 +53,10 @@ export interface Account {
   createdAt: string
   password: { salt: string; iterations: number; key: Sealed }
   passkeys: StoredPasskey[]
+  /** The data key, wrapped with the one-time recovery key. Older accounts have none. */
+  recovery?: { createdAt: string; key: Sealed }
+  /** Present while claim files still need encryption; retained so interrupted migration is visible. */
+  evidenceEncryptionPending?: true
 }
 
 export class VaultError extends Error {}
@@ -100,10 +114,10 @@ async function passwordKey(password: string, salt: string, iterations: number): 
   )
 }
 
-async function passkeyKey(secret: BufferSource): Promise<CryptoKey> {
+async function secretKey(secret: BufferSource, info: string): Promise<CryptoKey> {
   const material = await subtle().importKey('raw', secret, 'HKDF', false, ['deriveKey'])
   return subtle().deriveKey(
-    { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: encoder.encode(PASSKEY_INFO) },
+    { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: encoder.encode(info) },
     material,
     { name: 'AES-GCM', length: 256 },
     false,
@@ -135,17 +149,112 @@ async function unseal(sealed: Sealed, wrappingKey: CryptoKey): Promise<CryptoKey
   }
 }
 
-export function passwordProblems(name: string, password: string, confirmation: string): string[] {
-  const problems: string[] = []
-  if (!name.trim()) {
-    problems.push('Enter your name.')
-  }
+/** Problems with a newly chosen password. */
+export function newPasswordProblems(password: string, confirmation: string): string[] {
   if (password.length < MIN_PASSWORD_LENGTH) {
-    problems.push(`Choose a password of at least ${MIN_PASSWORD_LENGTH} characters.`)
-  } else if (password !== confirmation) {
-    problems.push('The passwords do not match.')
+    return [`Choose a password of at least ${MIN_PASSWORD_LENGTH} characters.`]
   }
-  return problems
+  return password === confirmation ? [] : ['The passwords do not match.']
+}
+
+export function passwordProblems(name: string, password: string, confirmation: string): string[] {
+  return [
+    ...(name.trim() ? [] : ['Enter your name.']),
+    ...newPasswordProblems(password, confirmation),
+  ]
+}
+
+async function sealWithPassword(
+  dataKey: CryptoKey,
+  password: string,
+  iterations: number,
+): Promise<Account['password']> {
+  const salt = toBase64(randomBytes(16))
+  return { salt, iterations, key: await seal(dataKey, await passwordKey(password, salt, iterations)) }
+}
+
+/** Writes 5 bits per character, in groups of four that are easy to copy by hand. */
+function formatRecoveryKey(bytes: Uint8Array): string {
+  let text = ''
+  let bits = 0
+  let value = 0
+  for (const byte of bytes) {
+    value = (value << 8) | byte
+    bits += 8
+    while (bits >= 5) {
+      bits -= 5
+      text += RECOVERY_ALPHABET[(value >> bits) & 31]
+    }
+    value &= (1 << bits) - 1
+  }
+  return (text.match(/.{4}/g) as string[]).join('-')
+}
+
+/** The bytes of a typed recovery key, or null when it is not one. */
+function parseRecoveryKey(text: string): Uint8Array<ArrayBuffer> | null {
+  const characters = text
+    .toUpperCase()
+    .replace(/[\s-]/g, '')
+    .replace(/O/g, '0')
+    .replace(/[IL]/g, '1')
+  if (characters.length !== (RECOVERY_BYTES * 8) / 5) {
+    return null
+  }
+  const bytes = new Uint8Array(RECOVERY_BYTES)
+  let bits = 0
+  let value = 0
+  let index = 0
+  for (const character of characters) {
+    const digit = RECOVERY_ALPHABET.indexOf(character)
+    if (digit < 0) {
+      return null
+    }
+    value = (value << 5) | digit
+    bits += 5
+    if (bits >= 8) {
+      bits -= 8
+      bytes[index] = (value >> bits) & 255
+      index += 1
+      value &= (1 << bits) - 1
+    }
+  }
+  return bytes
+}
+
+/** The account with a fresh recovery key, which replaces any earlier one. */
+export async function issueRecoveryKey(
+  account: Account,
+  dataKey: CryptoKey,
+  now: Date = new Date(),
+): Promise<{ account: Account; recoveryKey: string }> {
+  const secret = randomBytes(RECOVERY_BYTES)
+  const key = await seal(dataKey, await secretKey(secret, RECOVERY_INFO))
+  return {
+    account: { ...account, recovery: { createdAt: now.toISOString(), key } },
+    recoveryKey: formatRecoveryKey(secret),
+  }
+}
+
+/** The data key, or null when the recovery key is wrong or has been used or replaced. */
+export async function unlockWithRecoveryKey(
+  account: Account,
+  recoveryKey: string,
+): Promise<CryptoKey | null> {
+  const secret = parseRecoveryKey(recoveryKey)
+  if (!secret || !account.recovery) {
+    return null
+  }
+  return unseal(account.recovery.key, await secretKey(secret, RECOVERY_INFO))
+}
+
+/** The account with its data key wrapped for a new password instead of the old one. */
+export async function changePassword(
+  account: Account,
+  dataKey: CryptoKey,
+  password: string,
+  iterations: number = PASSWORD_ITERATIONS,
+): Promise<Account> {
+  return { ...account, password: await sealWithPassword(dataKey, password, iterations) }
 }
 
 /** A new account with a fresh data key, protected by the password. */
@@ -154,23 +263,19 @@ export async function createAccount(
   password: string,
   now: Date = new Date(),
   iterations: number = PASSWORD_ITERATIONS,
-): Promise<{ account: Account; dataKey: CryptoKey }> {
+): Promise<{ account: Account; dataKey: CryptoKey; recoveryKey: string }> {
   const dataKey = await subtle().generateKey({ name: 'AES-GCM', length: 256 }, true, [
     'encrypt',
     'decrypt',
   ])
-  const salt = toBase64(randomBytes(16))
-  const key = await seal(dataKey, await passwordKey(password, salt, iterations))
-  return {
-    account: {
-      version: 1,
-      name: name.trim(),
-      createdAt: now.toISOString(),
-      password: { salt, iterations, key },
-      passkeys: [],
-    },
-    dataKey,
+  const account: Account = {
+    version: 1,
+    name: name.trim(),
+    createdAt: now.toISOString(),
+    password: await sealWithPassword(dataKey, password, iterations),
+    passkeys: [],
   }
+  return { ...(await issueRecoveryKey(account, dataKey, now)), dataKey }
 }
 
 /** The data key, or null when the password is wrong. */
@@ -243,7 +348,12 @@ export function isAccount(value: unknown): value is Account {
     value.password.iterations > 0 &&
     isSealed(value.password.key) &&
     Array.isArray(value.passkeys) &&
-    value.passkeys.every(isStoredPasskey)
+    value.passkeys.every(isStoredPasskey) &&
+    (value.evidenceEncryptionPending === undefined || value.evidenceEncryptionPending === true) &&
+    (value.recovery === undefined ||
+      (isRecord(value.recovery) &&
+        typeof value.recovery.createdAt === 'string' &&
+        isSealed(value.recovery.key)))
   )
 }
 
@@ -361,7 +471,7 @@ export async function addPasskey(
       label: options.label,
       createdAt: (options.now ?? new Date()).toISOString(),
       salt,
-      key: await seal(dataKey, await passkeyKey(secret)),
+      key: await seal(dataKey, await secretKey(secret, PASSKEY_INFO)),
     }
     return { ...account, passkeys: [...account.passkeys, passkey] }
   } catch (error) {
@@ -377,7 +487,7 @@ export async function unlockWithPasskey(
   try {
     const { id, secret } = await evaluatePasskeys(credentials, account.passkeys)
     const passkey = account.passkeys.find((candidate) => candidate.id === id)
-    const dataKey = passkey ? await unseal(passkey.key, await passkeyKey(secret)) : null
+    const dataKey = passkey ? await unseal(passkey.key, await secretKey(secret, PASSKEY_INFO)) : null
     if (!dataKey) {
       throw new VaultError('This passkey does not belong to this account.')
     }

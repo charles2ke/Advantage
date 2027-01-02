@@ -27,17 +27,14 @@ function isoDate(year: number, month: number, day: number): string | undefined {
   return date.toISOString().slice(0, 10)
 }
 
-const datePatterns: { pattern: RegExp; read: (match: RegExpExecArray) => string | undefined }[] = [
-  {
-    // 2026-05-20, 2026/05/20
-    pattern: /\b(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\b/g,
-    read: (m) => isoDate(Number(m[1]), Number(m[2]), Number(m[3])),
-  },
-  {
-    // 20/05/2026, 20-05-2026, 20.05.2026 (day first, as written in the UK)
-    pattern: /\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\b/g,
-    read: (m) => isoDate(Number(m[3]), Number(m[2]), Number(m[1])),
-  },
+const unambiguousDatePattern = {
+  // 2026-05-20, 2026/05/20
+  pattern: /\b(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\b/g,
+  read: (match: RegExpExecArray) =>
+    isoDate(Number(match[1]), Number(match[2]), Number(match[3])),
+}
+
+const writtenDatePatterns: { pattern: RegExp; read: (match: RegExpExecArray) => string | undefined }[] = [
   {
     // 20 May 2026, 20th May, 2026
     pattern: new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+${monthPattern},?\\s+(\\d{4})\\b`, 'gi'),
@@ -53,7 +50,21 @@ const datePatterns: { pattern: RegExp; read: (match: RegExpExecArray) => string 
 ]
 
 /** The first date written in the text, as yyyy-mm-dd. */
-export function findDate(text: string): string | undefined {
+export function findDate(text: string, locale = 'en-GB'): string | undefined {
+  const numericPattern = locale.toLowerCase().startsWith('en-us')
+    ? {
+        // 05/20/2026, 05-20-2026, 05.20.2026 (month first, as written in the US)
+        pattern: /\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\b/g,
+        read: (match: RegExpExecArray) =>
+          isoDate(Number(match[3]), Number(match[1]), Number(match[2])),
+      }
+    : {
+        // 20/05/2026, 20-05-2026, 20.05.2026 (day first, as written in the UK)
+        pattern: /\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\b/g,
+        read: (match: RegExpExecArray) =>
+          isoDate(Number(match[3]), Number(match[2]), Number(match[1])),
+      }
+  const datePatterns = [unambiguousDatePattern, numericPattern, ...writtenDatePatterns]
   let found: { index: number; date: string } | undefined
   for (const { pattern, read } of datePatterns) {
     pattern.lastIndex = 0
@@ -70,14 +81,74 @@ export function findDate(text: string): string | undefined {
   return found?.date
 }
 
-const amountPattern = /(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?/
-const currencyAmountPattern = /(?:£|GBP)\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?/gi
+const amountPattern = /\d[\d.,\p{Zs}]*/u
+const currencyAmountPattern = /(?:£|\bGBP)\s*(\d[\d.,\p{Zs}]*)/giu
+const foreignCurrency = /[€$¥₹₣₽₺₩₴₿]|\b(?:EUR|USD|CAD|AUD|NZD|CHF|JPY|CNY|INR|euro|euros|dollar|dollars)\b/iu
+const foreignCurrencyBefore = /(?:[€$¥₹₣₽₺₩₴₿]|\b(?:EUR|USD|CAD|AUD|NZD|CHF|JPY|CNY|INR|euro|euros|dollar|dollars))\s*$/iu
+const foreignCurrencyAfter = /^\s*(?:[€$¥₹₣₽₺₩₴₿]|(?:EUR|USD|CAD|AUD|NZD|CHF|JPY|CNY|INR|euro|euros|dollar|dollars)\b)/iu
+const sterlingBefore = /(?:£|\bGBP)\s*$/iu
+const sterlingAfter = /^\s*(?:£|GBP\b)/iu
 
-function readAmount(match: RegExpExecArray | null): number | undefined {
+function amountCurrency(text: string, start: number, end: number): 'foreign' | 'sterling' | 'unspecified' {
+  const before = text.slice(Math.max(0, start - 64), start)
+  const after = text.slice(end, end + 64)
+  if (
+    foreignCurrencyBefore.test(before.replace(sterlingBefore, '')) ||
+    foreignCurrencyAfter.test(after.replace(sterlingAfter, ''))
+  ) return 'foreign'
+  if (sterlingBefore.test(before) || sterlingAfter.test(after)) return 'sterling'
+  return 'unspecified'
+}
+
+function hasNumericContinuation(text: string, end: number): boolean {
+  const suffix = text.slice(end, end + 16)
+  return /^[-−–—+/'’]\s*\d/u.test(suffix) ||
+    (end > 0 && !/\s/u.test(text[end - 1]) && /^\p{L}/u.test(suffix))
+}
+
+function negativeAmountPrefix(text: string, start: number): boolean {
+  let end = start
+  while (end > 0 && /\s/u.test(text[end - 1])) end -= 1
+  if (text[end - 1] === '£' || text[end - 1] === '€') {
+    end -= 1
+  } else if (/^(GBP|EUR)$/i.test(text.slice(Math.max(0, end - 3), end))) {
+    end -= 3
+  }
+  while (end > 0 && /\s/u.test(text[end - 1])) end -= 1
+  return end > 0 && ['-', '−', '('].includes(text[end - 1])
+}
+
+function readAmount(match: string | undefined, locale: string): number | undefined {
   if (!match) {
     return undefined
   }
-  const value = Number(`${match[1].replace(/,/g, '')}.${match[2] ?? '0'}`)
+  const language = locale.toLowerCase().split('-')[0]
+  if (!['en', 'de', 'fr'].includes(language)) {
+    return undefined
+  }
+  const decimal = language === 'en' ? '.' : ','
+  const grouping = language === 'en' ? ',' : language === 'de' ? '.' : ' '
+  // French grouping spaces may be ordinary, non-breaking or narrow non-breaking.
+  let number = match.trim().replace(/[\u00a0\u202f]/g, ' ')
+  if (number.length > 128) {
+    return undefined
+  }
+  // A full stop at the end of a sentence is not part of the amount.
+  if (number.endsWith('.')) {
+    number = number.slice(0, -1)
+  }
+  const parts = number.split(decimal)
+  if (parts.length > 2 || (parts.length === 2 && !/^\d{1,2}$/.test(parts[1]))) {
+    return undefined
+  }
+  const groups = parts[0].split(grouping)
+  if (
+    !/^\d+$/.test(groups[0]) ||
+    (groups.length > 1 && (groups[0].length > 3 || groups.slice(1).some((group) => !/^\d{3}$/.test(group))))
+  ) {
+    return undefined
+  }
+  const value = Number(`${groups.join('')}.${parts[1] ?? '0'}`)
   return Number.isFinite(value) && value > 0 ? value : undefined
 }
 
@@ -97,8 +168,9 @@ const labelledLine = /^\s*([a-z][a-z ()/.]{0,40}?)\s*:(.*)$/i
  * invoice, a police report or the customer's own notes. Only policies the
  * customer holds are recognised.
  */
-export function extractClaimDetails(text: string, policyNumbers: string[]): ClaimDetails {
+export function extractClaimDetails(text: string, policyNumbers: string[], locale = 'en-GB'): ClaimDetails {
   const details: ClaimDetails = {}
+  const containsForeignCurrency = foreignCurrency.test(text)
   const known = new Set(policyNumbers.map((number) => number.toUpperCase()))
   for (const match of text.matchAll(/\bADV-[A-Z]+-\d{6}\b/gi)) {
     const number = match[0].toUpperCase()
@@ -122,12 +194,20 @@ export function extractClaimDetails(text: string, policyNumbers: string[]): Clai
     }
     const label = labelled[1].toLowerCase().replace(/\s+/g, ' ').replace(/\.$/, '').trim()
     if (!details.incidentDate && dateLabels.test(label)) {
-      details.incidentDate = findDate(value)
+      details.incidentDate = findDate(value, locale)
     } else if (!details.description && descriptionLabels.test(label)) {
       details.description = value.slice(0, MAX_DESCRIPTION_LENGTH)
     } else {
       const rank = amountLabels.findIndex((pattern) => pattern.test(label))
-      const amount = rank >= 0 && rank < amountRank ? readAmount(amountPattern.exec(value)) : undefined
+      const match = rank >= 0 && rank < amountRank ? amountPattern.exec(value) : null
+      const currency = match && amountCurrency(value, match.index, match.index + match[0].length)
+      const amount = match &&
+        currency !== 'foreign' &&
+        (currency === 'sterling' || !containsForeignCurrency) &&
+        !negativeAmountPrefix(value, match.index) &&
+        !hasNumericContinuation(value, match.index + match[0].length)
+        ? readAmount(match[0], locale)
+        : undefined
       if (amount !== undefined) {
         details.amountClaimed = amount
         amountRank = rank
@@ -135,11 +215,15 @@ export function extractClaimDetails(text: string, policyNumbers: string[]): Clai
     }
   }
 
-  details.incidentDate ??= findDate(text)
+  details.incidentDate ??= findDate(text, locale)
   if (details.amountClaimed === undefined) {
     // Without a labelled amount, the largest sum in the document is usually its total.
     for (const match of text.matchAll(currencyAmountPattern)) {
-      const amount = readAmount(match)
+      const amount =
+        amountCurrency(text, match.index, match.index + match[0].length) === 'foreign' ||
+        negativeAmountPrefix(text, match.index) || hasNumericContinuation(text, match.index + match[0].length)
+          ? undefined
+          : readAmount(match[1], locale)
       if (amount !== undefined && (details.amountClaimed === undefined || amount > details.amountClaimed)) {
         details.amountClaimed = amount
       }
@@ -367,6 +451,29 @@ function contentText(content: string): string {
   return text
 }
 
+/** The streams in a PDF with the dictionary that describes each of them. */
+function* pdfStreams(
+  raw: string,
+): Generator<{ dictionary: string; start: number; end: number; isImage: boolean }> {
+  const streamStart = /\bstream\r?\n/g
+  for (let match = streamStart.exec(raw); match; match = streamStart.exec(raw)) {
+    const start = match.index + match[0].length
+    const end = raw.indexOf('endstream', start)
+    if (end < 0) {
+      break
+    }
+    const header = raw.slice(Math.max(0, match.index - 1000), match.index)
+    const dictionary = header.slice(header.lastIndexOf(' obj') + 1)
+    streamStart.lastIndex = end
+    yield {
+      dictionary,
+      start,
+      end,
+      isImage: /\/Subtype\s*\/Image(?=[\s\0/<>[\](){}%]|$)/.test(dictionary),
+    }
+  }
+}
+
 /**
  * Best-effort text from a PDF. Text drawn with standard fonts in plain or
  * deflate-compressed content streams can be read; scanned documents and
@@ -376,17 +483,11 @@ export async function readPdfText(bytes: Uint8Array): Promise<string> {
   const raw = latin1(bytes)
   const pages: string[] = []
   let budget = MAX_PDF_TEXT_BYTES
-  const streamStart = /\bstream\r?\n/g
-  for (let match = streamStart.exec(raw); match && budget > 0; match = streamStart.exec(raw)) {
-    const start = match.index + match[0].length
-    const end = raw.indexOf('endstream', start)
-    if (end < 0) {
+  for (const { dictionary, start, end, isImage } of pdfStreams(raw)) {
+    if (budget <= 0) {
       break
     }
-    const header = raw.slice(Math.max(0, match.index - 1000), match.index)
-    const dictionary = header.slice(header.lastIndexOf(' obj') + 1)
-    streamStart.lastIndex = end
-    if (/\/Subtype\s*\/Image(?=[\s\0/<>[\](){}%]|$)/.test(dictionary)) {
+    if (isImage) {
       continue
     }
     let content: string
@@ -408,6 +509,34 @@ export async function readPdfText(bytes: Uint8Array): Promise<string> {
   return pages.join('\n')
 }
 
+/** Most pages of a scanned document that are read, to keep the wait reasonable. */
+const MAX_SCANNED_PAGES = 5
+
+/**
+ * The page images of a scanned PDF. Only JPEG images are found, which is what
+ * most scanners and phone apps write; fax-style and other encodings are not.
+ */
+export function pdfPageImages(bytes: Uint8Array<ArrayBuffer>): Blob[] {
+  const images: Blob[] = []
+  for (const { dictionary, start, end, isImage } of pdfStreams(latin1(bytes))) {
+    if (
+      isImage &&
+      /\/Filter\s*(\[\s*)?\/DCTDecode/.test(dictionary) &&
+      bytes[start] === 0xff &&
+      bytes[start + 1] === 0xd8
+    ) {
+      images.push(new Blob([bytes.subarray(start, end)], { type: 'image/jpeg' }))
+      if (images.length === MAX_SCANNED_PAGES) {
+        break
+      }
+    }
+  }
+  return images
+}
+
+/** Reads the writing in an image. Gives no text when there is none it is sure of. */
+export type TextRecogniser = (image: Blob) => Promise<string>
+
 function hasExtension(name: string, extensions: string[]): boolean {
   const lower = name.toLowerCase()
   return extensions.some((extension) => lower.endsWith(extension))
@@ -415,31 +544,55 @@ function hasExtension(name: string, extensions: string[]): boolean {
 
 /**
  * Reads what it can from a photo or document added to a claim: the text of
- * text files and PDFs, or the date a JPEG photo was taken. Files that cannot
- * be read give no details.
+ * text files and PDFs, the writing in photos and scanned PDFs when there is a
+ * recogniser, or the date a JPEG photo was taken. Files that cannot be read
+ * give no details.
  */
-export async function readClaimFile(file: File, policyNumbers: string[]): Promise<ClaimDetails> {
+export async function readClaimFile(
+  file: File,
+  policyNumbers: string[],
+  recognise?: TextRecogniser,
+  locale = 'en-GB',
+): Promise<ClaimDetails> {
   if (file.size > MAX_ATTACHMENT_BYTES) {
     return {}
   }
+  let details: ClaimDetails = {}
   try {
     if (file.type === 'application/pdf' || hasExtension(file.name, ['.pdf'])) {
-      const text = await readPdfText(new Uint8Array(await file.arrayBuffer()))
-      return extractClaimDetails(text, policyNumbers)
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      let text = await readPdfText(bytes)
+      if (recognise) {
+        const pages: string[] = []
+        for (const image of pdfPageImages(bytes)) {
+          try {
+            pages.push(await recognise(image))
+          } catch {
+            // Text already extracted from other pages is still useful.
+          }
+        }
+        text = [text, ...pages].filter((page) => page.trim()).join('\n')
+      }
+      return extractClaimDetails(text, policyNumbers, locale)
     }
-    if (file.type === 'image/jpeg' || hasExtension(file.name, ['.jpg', '.jpeg'])) {
-      const incidentDate = readPhotoDate(await file.arrayBuffer())
-      return incidentDate ? { incidentDate } : {}
+    const isJpeg = file.type === 'image/jpeg' || hasExtension(file.name, ['.jpg', '.jpeg'])
+    if (isJpeg || file.type.startsWith('image/')) {
+      const incidentDate = isJpeg ? readPhotoDate(await file.arrayBuffer()) : undefined
+      details = incidentDate ? { incidentDate } : {}
+      // A date written in the photo, as on a report, is better than the day it was photographed.
+      return recognise
+        ? { ...details, ...extractClaimDetails(await recognise(file), policyNumbers, locale) }
+        : details
     }
     if (
       file.type.startsWith('text/') ||
       file.type === 'message/rfc822' ||
       hasExtension(file.name, ['.txt', '.csv', '.eml', '.md'])
     ) {
-      return extractClaimDetails(await file.text(), policyNumbers)
+      return extractClaimDetails(await file.text(), policyNumbers, locale)
     }
   } catch {
-    // An unreadable file is still attached; it just fills nothing in.
+    // An unreadable file is still attached; it just fills nothing more in.
   }
-  return {}
+  return details
 }

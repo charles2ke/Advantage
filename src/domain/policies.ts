@@ -1,9 +1,20 @@
 import { getProduct } from './catalog'
-import { claimsInCurrentTerm } from './claims'
-import { daysBetween } from './dates'
+import { claimsInPeriod } from './claims'
+import { addMonths, daysBetween } from './dates'
+import { amountPaid, closeBilling, createBilling, INSTALMENTS_PER_YEAR } from './payments'
+import { latestPeriod, policyPeriods, withPeriods } from './periods'
 import { ratePremium, roundCurrency } from './rating'
 import type { PlatformSettings } from './settings'
-import type { Claim, Policy, PolicyStatus, PremiumBreakdown, Quote } from './types'
+import type {
+  Claim,
+  PaymentFrequency,
+  PaymentMethod,
+  Policy,
+  PolicyPeriod,
+  PolicyStatus,
+  PremiumBreakdown,
+  Quote,
+} from './types'
 
 export const POLICY_TERM_MONTHS = 12
 /** Renewal opens this many days before the policy expires. */
@@ -23,22 +34,18 @@ export function policyNumber(productId: string, sequence: number): string {
   return `ADV-${productId.toUpperCase()}-${pad(sequence, 6)}`
 }
 
-export function addMonths(date: Date, months: number): Date {
-  const result = new Date(date.getTime())
-  const day = result.getUTCDate()
-  result.setUTCDate(1)
-  result.setUTCMonth(result.getUTCMonth() + months)
-  const lastDayOfMonth = new Date(
-    Date.UTC(result.getUTCFullYear(), result.getUTCMonth() + 1, 0),
-  ).getUTCDate()
-  result.setUTCDate(Math.min(day, lastDayOfMonth))
-  return result
-}
+export { addMonths }
 
 /** Converts an accepted quote into an active policy. */
 export function issuePolicy(
   quote: Quote,
-  options: { id: string; sequence: number; startDate?: Date },
+  options: {
+    id: string
+    sequence: number
+    startDate?: Date
+    frequency?: PaymentFrequency
+    paymentMethod?: PaymentMethod
+  },
 ): Policy {
   const startDate = options.startDate ?? new Date()
   const endDate = addMonths(startDate, POLICY_TERM_MONTHS)
@@ -53,7 +60,16 @@ export function issuePolicy(
     excess: quote.input.excess,
     coverageIds: [...quote.input.coverageIds],
     riskAnswers: { ...quote.input.riskAnswers },
+    ...(quote.input.additionalPeople ? { additionalPeople: quote.input.additionalPeople } : {}),
     premium: quote.premium,
+    billing: createBilling({
+      premium: quote.premium,
+      frequency: options.frequency ?? 'annual',
+      startDate,
+      paidAt: startDate,
+      method: options.paymentMethod,
+    }),
+    ...(options.paymentMethod ? { paymentMethod: options.paymentMethod } : {}),
     startDate: startDate.toISOString(),
     endDate: endDate.toISOString(),
     quoteReference: quote.reference,
@@ -110,59 +126,269 @@ export function rateRenewal(
       coverageIds: policy.coverageIds,
       riskAnswers: policy.riskAnswers,
       existingPolicies: options.existingPolicies,
+      additionalPeople: policy.additionalPeople,
     },
     renewalStartDate(policy, options.on),
     options.settings,
   )
 }
 
+export interface RenewalPreview {
+  premium: PremiumBreakdown
+  previewedAt: string
+  lapsed: boolean
+  startDate: string
+  endDate: string
+  paymentFrequency: PaymentFrequency
+  terms: Pick<
+    Policy,
+    | 'productId'
+    | 'holder'
+    | 'sumInsured'
+    | 'excess'
+    | 'coverageIds'
+    | 'riskAnswers'
+    | 'additionalPeople'
+  >
+}
+
+/** The exact premium, dates and insured terms that a renewal confirmation agrees to. */
+export function previewRenewal(
+  policy: Policy,
+  options: { on: Date; settings: PlatformSettings; existingPolicies: number },
+): RenewalPreview {
+  const startDate = renewalStartDate(policy, options.on)
+  const endDate = addMonths(startDate, POLICY_TERM_MONTHS)
+  return {
+    premium: rateRenewal(policy, options),
+    previewedAt: options.on.toISOString(),
+    lapsed: new Date(policy.endDate).getTime() <= options.on.getTime(),
+    startDate: startDate.toISOString(),
+    endDate: endDate.toISOString(),
+    paymentFrequency: policy.billing?.frequency ?? 'annual',
+    terms: {
+      productId: policy.productId,
+      holder: { ...policy.holder },
+      sumInsured: policy.sumInsured,
+      excess: policy.excess,
+      coverageIds: [...policy.coverageIds],
+      riskAnswers: { ...policy.riskAnswers },
+      ...(policy.additionalPeople
+        ? { additionalPeople: policy.additionalPeople.map((person) => ({ ...person })) }
+        : {}),
+    },
+  }
+}
+
+/** Compares confirmed terms, treating lapsed start times as the displayed calendar day. */
+export function renewalPreviewsMatch(agreed: RenewalPreview, current: RenewalPreview): boolean {
+  const sameDates = agreed.lapsed
+    ? agreed.startDate.slice(0, 10) === current.startDate.slice(0, 10) &&
+      agreed.endDate.slice(0, 10) === current.endDate.slice(0, 10)
+    : agreed.startDate === current.startDate && agreed.endDate === current.endDate
+  return (
+    agreed.lapsed === current.lapsed &&
+    sameDates &&
+    agreed.paymentFrequency === current.paymentFrequency &&
+    sameJsonValue(agreed.premium, current.premium) &&
+    sameJsonValue(agreed.terms, current.terms)
+  )
+}
+
+function sameJsonValue(left: unknown, right: unknown): boolean {
+  if (left === right) {
+    return true
+  }
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return (
+      Array.isArray(left) &&
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((value, index) => sameJsonValue(value, right[index]))
+    )
+  }
+  if (
+    typeof left !== 'object' ||
+    left === null ||
+    typeof right !== 'object' ||
+    right === null
+  ) {
+    return false
+  }
+  const leftKeys = Object.keys(left).sort()
+  const rightKeys = Object.keys(right).sort()
+  return (
+    leftKeys.length === rightKeys.length &&
+    leftKeys.every(
+      (key, index) =>
+        key === rightKeys[index] &&
+        sameJsonValue(
+          (left as Record<string, unknown>)[key],
+          (right as Record<string, unknown>)[key],
+        ),
+    )
+  )
+}
+
+/** Starts the next period of cover, keeping the one before it so its claims can still be made. */
 export function renewPolicy(
   policy: Policy,
   on: Date = new Date(),
   premium: PremiumBreakdown = policy.premium,
 ): Policy {
   const startDate = renewalStartDate(policy, on)
+  const { endorsements: _endorsements, ...renewed } = policy
   return {
-    ...policy,
+    ...renewed,
     status: 'active',
+    previousPeriods: [...(policy.previousPeriods ?? []), latestPeriod(policy)],
     premium,
+    billing: createBilling({
+      premium,
+      frequency: policy.billing?.frequency ?? 'annual',
+      startDate,
+      paidAt: on,
+      method: policy.paymentMethod,
+    }),
     startDate: startDate.toISOString(),
     endDate: addMonths(startDate, POLICY_TERM_MONTHS).toISOString(),
   }
 }
 
+/** The premium for some days, on the terms in force on each day, optionally including monthly loading. */
+export function premiumBetween(period: PolicyPeriod, from: Date, to: Date, loaded = false): number {
+  const start = new Date(period.startDate)
+  const termDays = daysBetween(start, new Date(period.endDate))
+  if (termDays <= 0) {
+    return 0
+  }
+  const day = (date: Date) => Math.min(Math.max(daysBetween(start, date), 0), termDays)
+  const first = day(from)
+  const last = day(to)
+  const endorsements = period.endorsements ?? []
+  let total = 0
+  let segmentStart = 0
+  for (let index = 0; index <= endorsements.length; index += 1) {
+    const terms = endorsements[index]?.previousTerms ?? period
+    const segmentEnd = endorsements[index]
+      ? day(new Date(endorsements[index].effectiveDate))
+      : termDays
+    const days = Math.min(segmentEnd, last) - Math.max(segmentStart, first)
+    if (days > 0) {
+      const annual = loaded ? terms.premium.monthly * INSTALMENTS_PER_YEAR : terms.premium.total
+      total += (annual * days) / termDays
+    }
+    segmentStart = segmentEnd
+  }
+  return total
+}
+
+/** Periods with days still to run, which are the only ones a cancellation affects. */
+function openPeriods(policy: Policy, on: Date): PolicyPeriod[] {
+  return policyPeriods(policy).filter((period) => new Date(period.endDate) > on)
+}
+
+function periodCancellationBalance(
+  policy: Policy,
+  period: PolicyPeriod,
+  on: Date,
+  claims: Claim[],
+): number {
+  const end = new Date(period.endDate)
+  const premium = roundCurrency(premiumBetween(period, new Date(period.startDate), end))
+  const claimed = claimsInPeriod(policy, period, claims).length > 0
+  const earned = roundCurrency(
+    claimed
+      ? period.billing
+        ? period.billing.instalments.reduce((total, instalment) => total + instalment.amount, 0)
+        : premium
+      : premiumBetween(
+          period,
+          new Date(period.startDate),
+          on,
+          period.billing?.frequency === 'monthly',
+        ),
+  )
+  // Policies saved before instalments were recorded were paid for when they were bought.
+  const paid = period.billing ? amountPaid(period.billing) : premium
+  // Money already owed for a claimed period is still owed, but it is never paid back.
+  return roundCurrency(claimed ? Math.max(0, earned - paid) : earned - paid) + 0
+}
+
 /**
- * Premium returned when a policy is cancelled: the unused days of the current
- * term, pro rata, so cancelling before the term starts returns everything. No
- * refund is due once a claim has been made in the current period of cover,
- * unless that claim was declined.
+ * What the policyholder is owed (negative) or owes (positive) if the policy is
+ * cancelled. Each period still running or yet to start is calculated on its own:
+ * the unused days are returned pro rata, so a period that has not started is
+ * returned in full. A claim in a period, unless it was declined, uses up the
+ * premium for that period.
  */
+export function cancellationBalance(policy: Policy, on: Date, claims: Claim[] = []): number {
+  if (policy.status === 'cancelled') {
+    return 0
+  }
+  const balance = openPeriods(policy, on).reduce(
+    (total, period) => total + periodCancellationBalance(policy, period, on, claims),
+    0,
+  )
+  // Adding zero turns -0 into 0.
+  return roundCurrency(balance) + 0
+}
+
+/** Premium returned when a policy is cancelled. */
 export function cancellationRefund(
   policy: Policy,
   on: Date = new Date(),
   claims: Claim[] = [],
 ): number {
-  if (policy.status === 'cancelled' || claimsInCurrentTerm(policy, claims).length > 0) {
-    return 0
-  }
-  const start = new Date(policy.startDate)
-  const termDays = daysBetween(start, new Date(policy.endDate))
-  if (termDays <= 0) {
-    return 0
-  }
-  const usedDays = Math.min(Math.max(daysBetween(start, on), 0), termDays)
-  return roundCurrency((policy.premium.total * (termDays - usedDays)) / termDays)
+  return Math.max(0, -cancellationBalance(policy, on, claims))
 }
 
-export function cancelPolicy(policy: Policy, on: Date = new Date(), claims: Claim[] = []): Policy {
+export function cancelPolicy(
+  policy: Policy,
+  on: Date = new Date(),
+  claims: Claim[] = [],
+  agreedBalance?: number,
+): Policy {
   if (policy.status === 'cancelled') {
     return policy
   }
+  const balance = agreedBalance ?? cancellationBalance(policy, on, claims)
+  const allPeriods = policyPeriods(policy)
+  const balances = allPeriods.map((period) =>
+    new Date(period.endDate) > on
+      ? Math.round(periodCancellationBalance(policy, period, on, claims) * 100)
+      : 0,
+  )
+  let credits = -balances.reduce((total, value) => total + Math.min(value, 0), 0)
+  let debts = balances.reduce((total, value) => total + Math.max(value, 0), 0)
+  const periods = allPeriods.map((period, index) => {
+    let settlement = balances[index]
+    if (settlement > 0) {
+      const offset = Math.min(settlement, credits)
+      settlement -= offset
+      credits -= offset
+    } else if (settlement < 0) {
+      const offset = Math.min(-settlement, debts)
+      settlement += offset
+      debts -= offset
+    }
+    return period.billing && new Date(period.endDate) > on
+      ? {
+          ...period,
+          billing: closeBilling(
+            period.billing,
+            settlement / 100,
+            period.startDate.slice(0, 10),
+            on,
+          ),
+        }
+      : period
+  })
   return {
-    ...policy,
+    ...withPeriods(policy, periods),
     status: 'cancelled',
     cancelledAt: on.toISOString(),
-    refund: cancellationRefund(policy, on, claims),
+    refund: Math.max(0, -balance),
   }
 }
 

@@ -5,6 +5,7 @@ import { policyStatusOn } from '../domain/policies'
 import { availableProducts } from '../domain/settings'
 import { navigate } from '../router'
 import { useApp } from '../state/AppContext'
+import { activeNotifications } from '../state/selectors'
 
 export function HomePage() {
   const { state } = useApp()
@@ -13,6 +14,7 @@ export function HomePage() {
   const openClaims = state.claims.filter(isClaimOpen)
   const { brandName, loyaltyDiscountPerPolicy, maxLoyaltyDiscount } = state.settings
   const annualSpend = activePolicies.reduce((total, policy) => total + policy.premium.total, 0)
+  const alerts = activeNotifications(state, now)
   const catalogue = availableProducts(state.settings)
 
   return (
@@ -49,6 +51,25 @@ export function HomePage() {
           </ul>
         </div>
       </section>
+
+      {alerts.length > 0 && (
+        <section className="section" aria-label="Needs your attention">
+          <div className="section__title">
+            <h2>Needs your attention</h2>
+            <button type="button" className="button button--ghost" onClick={() => navigate('/alerts')}>
+              See all alerts
+            </button>
+          </div>
+          <ul className="notifications">
+            {alerts.slice(0, 3).map((alert) => (
+              <li className="card" key={alert.id}>
+                <a href={`#${alert.path}`}>{alert.title}</a>
+                <p className="field__help">{alert.message}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {state.policies.length > 0 && (
         <section className="section">

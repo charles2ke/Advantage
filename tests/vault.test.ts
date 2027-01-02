@@ -5,15 +5,18 @@ import { emptyState } from '../src/state/storage'
 import {
   ACCOUNT_KEY,
   addPasskey,
+  changePassword,
   createAccount,
   decryptState,
   encryptState,
   isAccount,
+  issueRecoveryKey,
   loadAccount,
   passwordProblems,
   toBase64Url,
   unlockWithPasskey,
   unlockWithPassword,
+  unlockWithRecoveryKey,
   VaultError,
 } from '../src/state/vault'
 
@@ -128,7 +131,91 @@ describe('passwords', () => {
   })
 })
 
+describe('changing the password', () => {
+  it('unlocks the same data with the new password only', async () => {
+    const { account, dataKey } = await createAccount('Sam', 'correct horse battery', new Date(), ITERATIONS)
+    const sealed = await encryptState(state, dataKey)
+    const changed = await changePassword(account, dataKey, 'a different password', ITERATIONS)
+
+    expect(isAccount(JSON.parse(JSON.stringify(changed)))).toBe(true)
+    expect(await unlockWithPassword(changed, 'correct horse battery')).toBeNull()
+    const unlocked = await unlockWithPassword(changed, 'a different password')
+    expect(await decryptState(sealed, unlocked!)).toEqual(state)
+
+    // The old wrapping is gone, and its salt and key do not fit the new one either.
+    expect(changed.password.salt).not.toBe(account.password.salt)
+    expect(JSON.stringify(changed)).not.toContain(account.password.key.data)
+    const mixed = { ...changed, password: { ...changed.password, key: account.password.key } }
+    expect(await unlockWithPassword(mixed, 'a different password')).toBeNull()
+  })
+
+  it('leaves passkeys and the recovery key working', async () => {
+    const authenticator = fakeAuthenticator()
+    const created = await createAccount('Sam', 'correct horse battery', new Date(), ITERATIONS)
+    const withPasskey = await addPasskey(created.account, created.dataKey, {
+      credentials: authenticator,
+      rpName: 'Advantage',
+      label: 'Passkey 1',
+    })
+    const changed = await changePassword(withPasskey, created.dataKey, 'a different password', ITERATIONS)
+    expect(await unlockWithPasskey(changed, authenticator)).toBeTruthy()
+    expect(await unlockWithRecoveryKey(changed, created.recoveryKey)).not.toBeNull()
+  })
+})
+
+describe('the recovery key', () => {
+  it('is shown once, never stored, and unlocks the data however it is typed', async () => {
+    const { account, dataKey, recoveryKey } = await createAccount(
+      'Sam',
+      'correct horse battery',
+      new Date(),
+      ITERATIONS,
+    )
+    const sealed = await encryptState(state, dataKey)
+
+    expect(recoveryKey).toMatch(/^([0-9A-HJKMNP-TV-Z]{4}-){7}[0-9A-HJKMNP-TV-Z]{4}$/)
+    expect(JSON.stringify(account)).not.toContain(recoveryKey)
+    expect(JSON.stringify(account)).not.toContain(recoveryKey.replace(/-/g, ''))
+    const typed = recoveryKey.toLowerCase().replace(/-/g, ' ').replace(/0/g, 'o').replace(/1/g, 'l')
+    const unlocked = await unlockWithRecoveryKey(account, typed)
+    expect(await decryptState(sealed, unlocked!)).toEqual(state)
+  })
+
+  it('refuses wrong, malformed and replaced keys', async () => {
+    const { account, dataKey, recoveryKey } = await createAccount(
+      'Sam',
+      'correct horse battery',
+      new Date(),
+      ITERATIONS,
+    )
+    const last = recoveryKey.endsWith('0') ? '1' : '0'
+    expect(await unlockWithRecoveryKey(account, recoveryKey.slice(0, -1) + last)).toBeNull()
+    expect(await unlockWithRecoveryKey(account, 'U'.repeat(32))).toBeNull()
+    expect(await unlockWithRecoveryKey(account, '')).toBeNull()
+
+    const replaced = await issueRecoveryKey(account, dataKey)
+    expect(await unlockWithRecoveryKey(replaced.account, recoveryKey)).toBeNull()
+    expect(await unlockWithRecoveryKey(replaced.account, replaced.recoveryKey)).not.toBeNull()
+  })
+
+  it('keeps accounts made before recovery keys valid', async () => {
+    const { account, recoveryKey } = await createAccount('Sam', 'correct horse battery', new Date(), ITERATIONS)
+    const { recovery, ...older } = account
+    expect(recovery).toBeDefined()
+    expect(isAccount(older)).toBe(true)
+    expect(await unlockWithRecoveryKey(older, recoveryKey)).toBeNull()
+    expect(isAccount({ ...account, recovery: { createdAt: 'x' } })).toBe(false)
+  })
+})
+
 describe('encrypted state', () => {
+  it('retains more than 500 dismissal IDs through encryption and decryption', async () => {
+    const { dataKey } = await createAccount('Sam', 'correct horse battery', new Date(), ITERATIONS)
+    const dismissedNotifications = Array.from({ length: 605 }, (_, index) => `payment-missed:p:${index}`)
+    const sealed = await encryptState({ ...state, dismissedNotifications }, dataKey)
+    expect((await decryptState(sealed, dataKey)).dismissedNotifications).toEqual(dismissedNotifications)
+  })
+
   it('keeps nothing readable in what is stored', async () => {
     const { dataKey } = await createAccount('Sam', 'correct horse battery', new Date(), ITERATIONS)
     const sealed = await encryptState(state, dataKey)

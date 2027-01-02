@@ -91,6 +91,7 @@ export const products: Product[] = [
       { value: 1000, multiplier: 0.9 },
       { value: 2000, multiplier: 0.82 },
     ],
+    additionalPeople: { label: 'named driver', max: 4, minAge: 17, loading: 0.05 },
   },
   {
     id: 'home',
@@ -176,6 +177,7 @@ export const products: Product[] = [
       { value: 600, multiplier: 0.92 },
       { value: 1000, multiplier: 0.85 },
     ],
+    additionalPeople: { label: 'joint policyholder', max: 1, minAge: 18, loading: 0 },
   },
   {
     id: 'life',
@@ -315,6 +317,7 @@ export const products: Product[] = [
       { value: 75, multiplier: 1 },
       { value: 150, multiplier: 0.94 },
     ],
+    additionalPeople: { label: 'traveller', max: 5, minAge: 0, loading: 0.6 },
   },
 ]
 

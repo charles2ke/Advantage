@@ -1,27 +1,39 @@
 import { useEffect, useRef, useState } from 'react'
 import { ConfirmPanel } from '../components/ConfirmPanel'
+import { CoverageGaps } from '../components/CoverageGaps'
 import { PremiumSummary } from '../components/PremiumSummary'
 import { ProductIcon } from '../components/ProductIcon'
 import { StatusBadge } from '../components/StatusBadge'
 import { getProduct } from '../domain/catalog'
-import { claimsInCurrentTerm } from '../domain/claims'
+import { claimsInPeriod } from '../domain/claims'
 import { formatCount, formatCurrency, formatDate, formatWholeCurrency } from '../domain/format'
+import { outstandingInstalments, paymentFrequencyLabels } from '../domain/payments'
+import { periodAt, policyPeriods, termsOn } from '../domain/periods'
 import {
-  cancellationRefund,
+  cancellationBalance,
+  countPoliciesInForce,
   filterPolicies,
   isRenewable,
   POLICY_TERM_MONTHS,
   policyStatusLabels,
   policyStatusOn,
+  previewRenewal,
   RENEWAL_WINDOW_DAYS,
-  renewalStartDate,
+  renewalPreviewsMatch,
   type PolicyFilterStatus,
 } from '../domain/policies'
 import { quoteStatus, type QuoteStatus } from '../domain/rating'
-import type { Policy, PolicyStatus, Quote } from '../domain/types'
+import type { PaymentFrequency, Policy, PolicyStatus, Quote } from '../domain/types'
 import { navigate } from '../router'
 import { newId, useApp } from '../state/AppContext'
-import { renewalPremium } from '../state/selectors'
+import { savedQuotes } from '../state/selectors'
+import { useRemote } from '../state/RemoteContext'
+import {
+  previewPolicyCancellation,
+  previewPolicyRenewal,
+  type CancellationPreview,
+} from '../state/remote'
+import type { RenewalPreview } from '../domain/policies'
 
 const policyStatuses = Object.keys(policyStatusLabels) as PolicyStatus[]
 
@@ -32,16 +44,14 @@ const quoteBadges: Record<QuoteStatus, { label: string; className: string }> = {
 }
 
 export function PoliciesPage() {
-  const { state, dispatch } = useApp()
+  const { state, dispatch, dispatchAndWait } = useApp()
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<PolicyFilterStatus>('all')
   // Policies renewed or cancelled here stay listed until the search changes, so the
   // outcome can still be read when the policy no longer matches the status filter.
   const [changedPolicyIds, setChangedPolicyIds] = useState<string[]>([])
   const now = new Date()
-  const savedQuotes = state.quotes.filter(
-    (quote) => !state.policies.some((policy) => policy.quoteReference === quote.reference),
-  )
+  const quotes = savedQuotes(state)
   const matchingPolicies = filterPolicies(state.policies, { query, status: statusFilter }, now)
   const visiblePolicies = state.policies.filter(
     (policy) => matchingPolicies.includes(policy) || changedPolicyIds.includes(policy.id),
@@ -134,20 +144,22 @@ export function PoliciesPage() {
                   <PolicyCard
                     key={policy.id}
                     policy={policy}
-                    onRenew={() => {
+                    onRenew={async (agreedPremium) => {
                       keepInView(policy.id)
-                      dispatch({
+                      await dispatchAndWait({
                         type: 'policy/renewed',
                         policyId: policy.id,
                         now: new Date().toISOString(),
+                        agreedPremium,
                       })
                     }}
-                    onCancel={() => {
+                    onCancel={async (agreedBalance) => {
                       keepInView(policy.id)
-                      dispatch({
+                      await dispatchAndWait({
                         type: 'policy/cancelled',
                         policyId: policy.id,
                         now: new Date().toISOString(),
+                        agreedBalance,
                       })
                     }}
                   />
@@ -159,8 +171,15 @@ export function PoliciesPage() {
       </section>
 
       <section className="section">
-        <h2>Saved quotes</h2>
-        {savedQuotes.length === 0 ? (
+        <div className="section__title">
+          <h2>Saved quotes</h2>
+          {quotes.length > 1 && (
+            <button type="button" className="button button--ghost" onClick={() => navigate('/compare')}>
+              Compare quotes
+            </button>
+          )}
+        </div>
+        {quotes.length === 0 ? (
           <div className="card empty-state">
             <p>
               No saved quotes. Any quote you generate is kept here and can be bought for{' '}
@@ -169,16 +188,17 @@ export function PoliciesPage() {
           </div>
         ) : (
           <div className="grid">
-            {savedQuotes.map((quote) => (
+            {quotes.map((quote) => (
               <QuoteCard
                 key={quote.id}
                 quote={quote}
                 status={quoteStatus(quote, state.settings, now)}
-                onAccept={() =>
+                onAccept={(frequency) =>
                   dispatch({
                     type: 'quote/accepted',
                     id: newId(),
                     quoteId: quote.id,
+                    frequency,
                     now: new Date().toISOString(),
                   })
                 }
@@ -200,13 +220,19 @@ function PolicyCard({
   onCancel,
 }: {
   policy: Policy
-  onRenew: () => void
-  onCancel: () => void
+  onRenew: (agreedPremium: RenewalPreview) => Promise<void>
+  onCancel: (agreedBalance: number) => Promise<void>
 }) {
   const { state } = useApp()
+  const { session } = useRemote()
   const [expanded, setExpanded] = useState(false)
   const [confirming, setConfirming] = useState<Confirmation | null>(null)
   const [notice, setNotice] = useState<Confirmation | null>(null)
+  const [renewalPreview, setRenewalPreview] = useState<RenewalPreview | null>(null)
+  const [cancellationPreview, setCancellationPreview] = useState<CancellationPreview | null>(null)
+  const [previewLoading, setPreviewLoading] = useState(false)
+  const [previewError, setPreviewError] = useState<string | null>(null)
+  const previewRequest = useRef(0)
   const renewButton = useRef<HTMLButtonElement>(null)
   const cancelButton = useRef<HTMLButtonElement>(null)
   const noticeRef = useRef<HTMLParagraphElement>(null)
@@ -214,8 +240,26 @@ function PolicyCard({
   const now = new Date()
   const status = policyStatusOn(policy, now)
   const renewable = isRenewable(policy, now)
+  const owed = outstandingInstalments(policy, now).reduce((sum, { amount }) => sum + amount, 0)
+  const periods = policyPeriods(policy)
+  const currentPeriod = periodAt(policy, now)
+  const periodIndex = currentPeriod
+    ? periods.findIndex(
+        (period) =>
+          period.startDate === currentPeriod.startDate && period.endDate === currentPeriod.endDate,
+      )
+    : -1
+  const currentTerms = currentPeriod ? termsOn(currentPeriod, now) : policy
+  const displayedPeriod = currentPeriod ?? policy
+  const gapCover = currentPeriod
+    ? {
+        ...policy,
+        ...currentTerms,
+        previousPeriods: periods.slice(0, periodIndex),
+      }
+    : policy
   const coverages = product.coverages.filter((coverage) =>
-    policy.coverageIds.includes(coverage.id),
+    currentTerms.coverageIds.includes(coverage.id),
   )
   const confirmation =
     (confirming === 'renew' && renewable) || (confirming === 'cancel' && status !== 'cancelled')
@@ -227,9 +271,149 @@ function PolicyCard({
   }, [notice])
 
   function closeConfirmation() {
+    previewRequest.current += 1
+    setPreviewLoading(false)
     const trigger = confirming === 'renew' ? renewButton : cancelButton
     setConfirming(null)
     trigger.current?.focus()
+  }
+
+  async function getRenewalPreview(): Promise<RenewalPreview> {
+    const previewNow = new Date()
+    return session
+      ? previewPolicyRenewal(session, policy.policyNumber)
+      : {
+          ...previewRenewal(policy, {
+            on: previewNow,
+            settings: state.settings,
+            existingPolicies: countPoliciesInForce(state.policies, previewNow, policy.id),
+          }),
+        }
+  }
+
+  async function getCancellationPreview(): Promise<CancellationPreview> {
+    const previewNow = new Date()
+    if (session) {
+      return previewPolicyCancellation(session, policy.policyNumber)
+    }
+    const balance = cancellationBalance(policy, previewNow, state.claims)
+    return {
+      balance,
+      refund: Math.max(0, -balance),
+      claimMade: periods.some(
+        (period) =>
+          new Date(period.endDate) > previewNow &&
+          claimsInPeriod(policy, period, state.claims).length > 0,
+      ),
+      previewedAt: previewNow.toISOString(),
+    }
+  }
+
+  async function beginConfirmation(next: Confirmation) {
+    const request = ++previewRequest.current
+    setNotice(null)
+    setConfirming(next)
+    setPreviewError(null)
+    setPreviewLoading(true)
+    setRenewalPreview(null)
+    setCancellationPreview(null)
+    try {
+      if (next === 'renew') {
+        const preview = await getRenewalPreview()
+        if (request !== previewRequest.current) return
+        setRenewalPreview(preview)
+      } else {
+        const preview = await getCancellationPreview()
+        if (request !== previewRequest.current) return
+        setCancellationPreview(preview)
+      }
+    } catch (error) {
+      if (request === previewRequest.current) {
+        setPreviewError(
+          error instanceof Error
+            ? error.message
+            : 'The server could not preview this policy change.',
+        )
+      }
+    } finally {
+      if (request === previewRequest.current) {
+        setPreviewLoading(false)
+      }
+    }
+  }
+
+  async function confirmRenewal() {
+    const agreed = renewalPreview
+    if (!agreed || previewLoading) {
+      return
+    }
+    const request = ++previewRequest.current
+    setPreviewLoading(true)
+    setPreviewError(null)
+    try {
+      const latest = await getRenewalPreview()
+      if (request !== previewRequest.current) return
+      if (!renewalPreviewsMatch(agreed, latest)) {
+        setRenewalPreview(latest)
+        setPreviewError('The renewal details changed. Review the updated preview before confirming.')
+        return
+      }
+      await onRenew(agreed)
+      if (request === previewRequest.current) {
+        setConfirming(null)
+        setNotice('renew')
+      }
+    } catch (error) {
+      if (request === previewRequest.current) {
+        setPreviewError(
+          error instanceof Error ? error.message : 'The renewal could not be confirmed.',
+        )
+      }
+    } finally {
+      if (request === previewRequest.current) {
+        setPreviewLoading(false)
+      }
+    }
+  }
+
+  async function confirmCancellation() {
+    const agreed = cancellationPreview
+    if (!agreed || previewLoading) {
+      return
+    }
+    const request = ++previewRequest.current
+    setPreviewLoading(true)
+    setPreviewError(null)
+    try {
+      const latest = await getCancellationPreview()
+      if (request !== previewRequest.current) return
+      if (
+        latest.balance !== agreed.balance ||
+        latest.refund !== agreed.refund ||
+        latest.claimMade !== agreed.claimMade
+      ) {
+        setCancellationPreview(latest)
+        setPreviewError(
+          'The cancellation balance changed. Review the updated preview before confirming.',
+        )
+        return
+      }
+      await onCancel(agreed.balance)
+      if (request === previewRequest.current) {
+        setConfirming(null)
+        setNotice('cancel')
+      }
+    } catch (error) {
+      if (request === previewRequest.current) {
+        setPreviewError(
+          error instanceof Error ? error.message : 'The cancellation could not be confirmed.',
+        )
+      }
+    } finally {
+      if (request === previewRequest.current) {
+        setPreviewLoading(false)
+      }
+    }
   }
 
   return (
@@ -246,20 +430,20 @@ function PolicyCard({
       <div className="record__meta">
         <div>
           {product.sumInsured.label}
-          <strong>{formatWholeCurrency(policy.sumInsured)}</strong>
+          <strong>{formatWholeCurrency(currentTerms.sumInsured)}</strong>
         </div>
         <div>
           Excess
-          <strong>{formatWholeCurrency(policy.excess)}</strong>
+          <strong>{formatWholeCurrency(currentTerms.excess)}</strong>
         </div>
         <div>
           Annual premium
-          <strong>{formatCurrency(policy.premium.total)}</strong>
+          <strong>{formatCurrency(currentTerms.premium.total)}</strong>
         </div>
         <div>
           Cover period
           <strong>
-            {formatDate(policy.startDate)} – {formatDate(policy.endDate)}
+            {formatDate(displayedPeriod.startDate)} – {formatDate(displayedPeriod.endDate)}
           </strong>
         </div>
         {policy.cancelledAt && (
@@ -286,19 +470,28 @@ function PolicyCard({
           Policy cancelled.{' '}
           {policy.refund
             ? `A refund of ${formatCurrency(policy.refund)} will be paid to you.`
-            : 'No refund is due.'}
+            : owed > 0
+              ? `You still owe ${formatCurrency(owed)} for the cover you have used.`
+              : 'No refund is due.'}
         </p>
       )}
+      {status !== 'cancelled' && owed > 0 && (
+        <p className="alert alert--error">
+          {formatCurrency(owed)} is due on this policy.{' '}
+          <a href={`#/payments?policy=${policy.policyNumber}`}>See the payments</a>
+        </p>
+      )}
+      {status === 'active' && expanded && <CoverageGaps cover={gapCover} />}
 
       {expanded && (
         <div className="grid grid--two">
           <div>
             <h4>Premium breakdown</h4>
-            <PremiumSummary premium={policy.premium} />
+            <PremiumSummary premium={currentTerms.premium} />
           </div>
           <div>
             <h4>Cover details</h4>
-            <p className="field__help">Policyholder: {policy.holder.fullName}</p>
+            <p className="field__help">Policyholder: {currentTerms.holder.fullName}</p>
             <p className="field__help">Quote reference: {policy.quoteReference}</p>
             <h4>Optional extras</h4>
             {coverages.length === 0 ? (
@@ -329,16 +522,38 @@ function PolicyCard({
         >
           Policy schedule
         </button>
+        {status === 'active' && (
+          <>
+            <button
+              type="button"
+              className="button button--secondary"
+              onClick={() => navigate(`/policies/${policy.policyNumber}/change`)}
+            >
+              Change cover
+            </button>
+            <button
+              type="button"
+              className="button button--secondary"
+              onClick={() => navigate(`/policies/${policy.policyNumber}/proof`)}
+            >
+              Proof of insurance
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          className="button button--secondary"
+          onClick={() => navigate(`/payments?policy=${policy.policyNumber}`)}
+        >
+          Payments
+        </button>
         {status !== 'cancelled' && (
           <button
             ref={renewButton}
             type="button"
             className="button button--secondary"
-            onClick={() => {
-              setNotice(null)
-              setConfirming('renew')
-            }}
-            disabled={!renewable}
+            onClick={() => void beginConfirmation('renew')}
+            disabled={!renewable || previewLoading}
             aria-expanded={confirmation === 'renew'}
             title={
               renewable
@@ -354,10 +569,8 @@ function PolicyCard({
             ref={cancelButton}
             type="button"
             className="button button--danger"
-            onClick={() => {
-              setNotice(null)
-              setConfirming('cancel')
-            }}
+            onClick={() => void beginConfirmation('cancel')}
+            disabled={previewLoading}
             aria-expanded={confirmation === 'cancel'}
           >
             Cancel policy
@@ -367,14 +580,14 @@ function PolicyCard({
 
       {confirmation === 'renew' && (
         <RenewalConfirmation
-          policy={policy}
-          now={now}
-          premium={renewalPremium(state, policy, now)}
-          onConfirm={() => {
-            setConfirming(null)
-            setNotice('renew')
-            onRenew()
-          }}
+          premium={renewalPreview?.premium ?? null}
+          startDate={renewalPreview?.startDate ?? null}
+          paymentFrequency={renewalPreview?.paymentFrequency ?? null}
+          terms={renewalPreview?.terms ?? null}
+          currentPremium={currentTerms.premium.total}
+          loading={previewLoading}
+          error={previewError}
+          onConfirm={confirmRenewal}
           onDismiss={closeConfirmation}
         />
       )}
@@ -386,15 +599,17 @@ function PolicyCard({
               <button
                 type="button"
                 className="button button--danger"
-                onClick={() => {
-                  setConfirming(null)
-                  setNotice('cancel')
-                  onCancel()
-                }}
+                onClick={confirmCancellation}
+                disabled={!cancellationPreview || previewLoading}
               >
                 Yes, cancel
               </button>
-              <button type="button" className="button button--secondary" onClick={closeConfirmation}>
+              <button
+                type="button"
+                className="button button--secondary"
+                onClick={closeConfirmation}
+                disabled={previewLoading}
+              >
                 Keep policy
               </button>
             </>
@@ -403,46 +618,67 @@ function PolicyCard({
           <p>
             <strong>Cancel this policy?</strong> Cover ends immediately.
           </p>
-          <p className="field__help">
-            {refundMessage(
-              cancellationRefund(policy, now, state.claims),
-              claimsInCurrentTerm(policy, state.claims).length > 0,
-            )}
-          </p>
+          {previewLoading && <p className="field__help">Calculating the cancellation balance…</p>}
+          {previewError && <p className="alert alert--error" role="alert">{previewError}</p>}
+          {cancellationPreview && (
+            <p className="field__help">
+              {refundMessage(cancellationPreview.balance, cancellationPreview.claimMade)}
+            </p>
+          )}
         </ConfirmPanel>
       )}
     </article>
   )
 }
 
-function refundMessage(refund: number, claimMade: boolean): string {
-  if (claimMade) {
-    return 'No refund is due because a claim has been made in this period of cover.'
+/** `balance` is what the customer owes, or is owed when it is below zero. */
+function refundMessage(balance: number, claimMade: boolean): string {
+  if (balance < 0) {
+    return `You will be refunded ${formatCurrency(-balance)} for the unused part of your cover.`
   }
-  return refund > 0
-    ? `You will be refunded ${formatCurrency(refund)} for the unused part of your cover.`
+  if (balance > 0) {
+    return `You will owe ${formatCurrency(balance)} for ${
+      claimMade
+        ? 'the rest of this period of cover, because a claim has been made in it.'
+        : 'the cover you have used and not yet paid for.'
+    }`
+  }
+  return claimMade
+    ? 'No refund is due because a claim has been made in this period of cover.'
     : 'No refund is due.'
 }
 
 function RenewalConfirmation({
-  policy,
-  now,
   premium,
+  startDate,
+  paymentFrequency,
+  terms,
+  currentPremium,
+  loading,
+  error,
   onConfirm,
   onDismiss,
 }: {
-  policy: Policy
-  now: Date
-  premium: Policy['premium']
+  premium: Policy['premium'] | null
+  startDate: string | null
+  paymentFrequency: RenewalPreview['paymentFrequency'] | null
+  terms: RenewalPreview['terms'] | null
+  currentPremium: number
+  loading: boolean
+  error: string | null
   onConfirm: () => void
   onDismiss: () => void
 }) {
-  const current = policy.premium.total
+  const product = terms ? getProduct(terms.productId) : null
+  const includedCoverages =
+    product && terms
+      ? product.coverages.filter((coverage) => terms.coverageIds.includes(coverage.id))
+      : []
   let comparison = ', the same as now'
-  if (premium.total > current) {
-    comparison = `, up from ${formatCurrency(current)}`
-  } else if (premium.total < current) {
-    comparison = `, down from ${formatCurrency(current)}`
+  if (premium && premium.total > currentPremium) {
+    comparison = `, up from ${formatCurrency(currentPremium)}`
+  } else if (premium && premium.total < currentPremium) {
+    comparison = `, down from ${formatCurrency(currentPremium)}`
   }
 
   return (
@@ -450,23 +686,56 @@ function RenewalConfirmation({
       label="Confirm renewal"
       actions={
         <>
-          <button type="button" className="button" onClick={onConfirm}>
+          <button
+            type="button"
+            className="button"
+            onClick={onConfirm}
+            disabled={!premium || loading}
+          >
             Confirm renewal
           </button>
-          <button type="button" className="button button--secondary" onClick={onDismiss}>
+          <button
+            type="button"
+            className="button button--secondary"
+            onClick={onDismiss}
+            disabled={loading}
+          >
             Not now
           </button>
         </>
       }
     >
       <p>
-        <strong>Renew for another {POLICY_TERM_MONTHS} months?</strong> Your new cover starts on{' '}
-        {formatDate(renewalStartDate(policy, now).toISOString())}.
+        <strong>Renew for another {POLICY_TERM_MONTHS} months?</strong>{' '}
+        {startDate
+          ? `Your new cover starts on ${formatDate(startDate)}.`
+          : 'Checking when your new cover will start.'}
       </p>
-      <p data-testid="renewal-price">
-        The price for the year is <strong>{formatCurrency(premium.total)}</strong>
-        {comparison}, or {formatCurrency(premium.monthly)} a month.
-      </p>
+      {loading && <p className="field__help">Calculating the renewal price…</p>}
+      {error && <p className="alert alert--error" role="alert">{error}</p>}
+      {premium && (
+        <p data-testid="renewal-price">
+          The price for the year is <strong>{formatCurrency(premium.total)}</strong>
+          {comparison}, or {formatCurrency(premium.monthly)} a month.
+        </p>
+      )}
+      {premium && paymentFrequency && (
+        <p data-testid="renewal-payment">
+          {paymentFrequency === 'monthly'
+            ? `The first monthly instalment of ${formatCurrency(premium.monthly)} will be taken when you renew.`
+            : `The annual premium of ${formatCurrency(premium.total)} will be due when you renew.`}
+        </p>
+      )}
+      {terms && product && (
+        <p className="field__help">
+          The renewed cover will include {formatWholeCurrency(terms.sumInsured)} for{' '}
+          {product.sumInsured.label.toLowerCase()}, with a {formatWholeCurrency(terms.excess)} excess
+          {includedCoverages.length > 0
+            ? ` and ${includedCoverages.map((coverage) => coverage.name).join(', ')}`
+            : ''}
+          .
+        </p>
+      )}
       <p className="field__help">
         Renewal prices are worked out again with today&apos;s rates, your age when the new cover
         starts and the other policies you hold.
@@ -483,11 +752,12 @@ function QuoteCard({
 }: {
   quote: Quote
   status: QuoteStatus
-  onAccept: () => void
+  onAccept: (frequency: PaymentFrequency) => void
   onDiscard: () => void
 }) {
   const product = getProduct(quote.productId)
   const badge = quoteBadges[status]
+  const [frequency, setFrequency] = useState<PaymentFrequency>('annual')
 
   return (
     <article className="card record">
@@ -527,9 +797,25 @@ function QuoteCard({
           {product.name} is not on sale at the moment, so this quote cannot be bought.
         </p>
       )}
+      {status === 'open' && (
+        <div className="field field--inline">
+          <label htmlFor={`frequency-${quote.id}`}>How to pay</label>
+          <select
+            id={`frequency-${quote.id}`}
+            value={frequency}
+            onChange={(event) => setFrequency(event.target.value as PaymentFrequency)}
+          >
+            {(['annual', 'monthly'] as const).map((option) => (
+              <option key={option} value={option}>
+                {paymentFrequencyLabels[option]}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       <div className="button-row">
         {status === 'open' && (
-          <button type="button" className="button" onClick={onAccept}>
+          <button type="button" className="button" onClick={() => onAccept(frequency)}>
             Buy this policy
           </button>
         )}

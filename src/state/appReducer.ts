@@ -1,23 +1,74 @@
 import {
+  adjustmentPreviewsMatch,
+  adjustPolicy,
+  previewAdjustment,
+  validateAdjustment,
+  type AdjustmentPreview,
+  type PolicyAdjustment,
+} from '../domain/adjustments'
+import {
   advanceClaim,
   canTransition,
   createClaim,
   validateClaimInput,
   type ClaimInput,
 } from '../domain/claims'
-import { cancelPolicy, isRenewable, issuePolicy, renewPolicy } from '../domain/policies'
+import { getMarket } from '../domain/markets'
+import { isPaymentMethod, payInstalment } from '../domain/payments'
+import {
+  cancellationBalance,
+  cancelPolicy,
+  countPoliciesInForce,
+  isRenewable,
+  issuePolicy,
+  previewRenewal,
+  renewPolicy,
+  renewalPreviewsMatch,
+  type RenewalPreview,
+} from '../domain/policies'
 import { createQuote, quoteStatus } from '../domain/rating'
 import { defaultSettings, type PlatformSettings } from '../domain/settings'
-import type { ClaimStatus, Policy, QuoteInput } from '../domain/types'
-import { policyByNumber, renewalPremium } from './selectors'
+import type {
+  ClaimStatus,
+  PaymentFrequency,
+  PaymentMethod,
+  Policy,
+  QuoteInput,
+} from '../domain/types'
+import { policyByNumber } from './selectors'
 import type { AppState } from './storage'
 
 export type AppAction =
   | { type: 'quote/created'; id: string; input: QuoteInput; now: string }
-  | { type: 'quote/accepted'; id: string; quoteId: string; now: string }
+  | {
+      type: 'quote/accepted'
+      id: string
+      quoteId: string
+      now: string
+      frequency?: PaymentFrequency
+      paymentMethod?: PaymentMethod
+    }
   | { type: 'quote/discarded'; quoteId: string }
-  | { type: 'policy/cancelled'; policyId: string; now: string }
-  | { type: 'policy/renewed'; policyId: string; now: string }
+  | { type: 'policy/cancelled'; policyId: string; now: string; agreedBalance?: number }
+  | {
+      type: 'policy/renewed'
+      policyId: string
+      now: string
+      /** Complete agreed preview, including monthly loading, payment frequency, dates and terms. */
+      agreedPremium?: RenewalPreview
+    }
+  | {
+      type: 'policy/adjusted'
+      id: string
+      policyId: string
+      change: PolicyAdjustment
+      now: string
+      /** The full preview agreed to by the customer. */
+      agreedPreview?: AdjustmentPreview
+    }
+  | { type: 'policy/payment-method-set'; policyId: string; method: PaymentMethod }
+  | { type: 'payment/made'; policyId: string; instalmentId: string; now: string }
+  | { type: 'notifications/dismissed'; ids: string[] }
   | { type: 'claim/created'; id: string; input: ClaimInput; now: string }
   | { type: 'claim/advanced'; claimId: string; status: ClaimStatus; note: string; now: string }
   | { type: 'settings/updated'; settings: PlatformSettings }
@@ -63,12 +114,19 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       if (
         !quote ||
         isConverted(state, quote.reference) ||
-        quoteStatus(quote, state.settings, now) !== 'open'
+        quoteStatus(quote, state.settings, now) !== 'open' ||
+        (action.paymentMethod && !isPaymentMethod(action.paymentMethod))
       ) {
         return state
       }
       const sequence = state.sequences.policy + 1
-      const policy = issuePolicy(quote, { id: action.id, sequence, startDate: now })
+      const policy = issuePolicy(quote, {
+        id: action.id,
+        sequence,
+        startDate: now,
+        frequency: action.frequency,
+        paymentMethod: action.paymentMethod,
+      })
       return {
         ...state,
         policies: [policy, ...state.policies],
@@ -85,10 +143,20 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     }
     case 'policy/cancelled': {
       const policy = state.policies.find((candidate) => candidate.id === action.policyId)
-      if (!policy || policy.status === 'cancelled') {
+      const now = new Date(action.now)
+      if (
+        !policy ||
+        policy.status === 'cancelled' ||
+        (action.agreedBalance !== undefined &&
+          action.agreedBalance !== cancellationBalance(policy, now, state.claims))
+      ) {
         return state
       }
-      return replacePolicy(state, policy, cancelPolicy(policy, new Date(action.now), state.claims))
+      return replacePolicy(
+        state,
+        policy,
+        cancelPolicy(policy, now, state.claims, action.agreedBalance),
+      )
     }
     case 'policy/renewed': {
       const policy = state.policies.find((candidate) => candidate.id === action.policyId)
@@ -96,7 +164,90 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       if (!policy || !isRenewable(policy, now)) {
         return state
       }
-      return replacePolicy(state, policy, renewPolicy(policy, now, renewalPremium(state, policy, now)))
+      const currentPreview = previewRenewal(policy, {
+        on: now,
+        settings: state.settings,
+        existingPolicies: countPoliciesInForce(state.policies, now, policy.id),
+      })
+      if (
+        action.agreedPremium &&
+        !renewalPreviewsMatch(action.agreedPremium, currentPreview)
+      ) {
+        return state
+      }
+      return replacePolicy(state, policy, renewPolicy(policy, now, currentPreview.premium))
+    }
+    case 'policy/adjusted': {
+      const policy = state.policies.find((candidate) => candidate.id === action.policyId)
+      const now = new Date(action.now)
+      if (
+        !policy ||
+        validateAdjustment(
+          policy,
+          action.change,
+          now,
+          state.claims,
+          state.settings,
+          undefined,
+          countPoliciesInForce(state.policies, now, policy.id),
+        ).length > 0
+      ) {
+        return state
+      }
+      const locale = getMarket(state.settings.market).locale
+      if (
+        action.agreedPreview &&
+        !adjustmentPreviewsMatch(
+          action.agreedPreview,
+          previewAdjustment(policy, action.change, {
+            now,
+            settings: state.settings,
+            claims: state.claims,
+            existingPolicies: countPoliciesInForce(state.policies, now, policy.id),
+            locale,
+          }),
+        )
+      ) {
+        return state
+      }
+      return replacePolicy(
+        state,
+        policy,
+        adjustPolicy(policy, action.change, {
+          id: action.id,
+          now,
+          settings: state.settings,
+          claims: state.claims,
+          existingPolicies: countPoliciesInForce(state.policies, now, policy.id),
+          locale,
+        }),
+      )
+    }
+    case 'policy/payment-method-set': {
+      const policy = state.policies.find((candidate) => candidate.id === action.policyId)
+      if (!policy || !isPaymentMethod(action.method)) {
+        return state
+      }
+      return replacePolicy(state, policy, { ...policy, paymentMethod: action.method })
+    }
+    case 'payment/made': {
+      const policy = state.policies.find((candidate) => candidate.id === action.policyId)
+      if (!policy) {
+        return state
+      }
+      const paid = payInstalment(policy, action.instalmentId, new Date(action.now))
+      return paid === policy ? state : replacePolicy(state, policy, paid)
+    }
+    case 'notifications/dismissed': {
+      const dismissed = new Set(state.dismissedNotifications)
+      const previousSize = dismissed.size
+      for (const id of action.ids) dismissed.add(id)
+      return dismissed.size === previousSize
+        ? state
+        : {
+            ...state,
+            dismissedNotifications: [...dismissed],
+          }
     }
     case 'claim/created': {
       const policy = policyByNumber(state, action.input.policyNumber)
@@ -137,6 +288,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         policies: [],
         claims: [],
         sequences: { quote: 0, policy: 0, claim: 0 },
+        dismissedNotifications: [],
       }
     }
     case 'state/replaced': {

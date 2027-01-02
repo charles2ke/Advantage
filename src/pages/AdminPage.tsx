@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { ConfirmPanel } from '../components/ConfirmPanel'
 import { products } from '../domain/catalog'
+import { downloadBlob } from '../download'
 import { formatCount, formatCurrency, formatDate } from '../domain/format'
 import {
   defaultSettings,
@@ -8,11 +9,14 @@ import {
   type IntegrationSetting,
   type PlatformSettings,
 } from '../domain/settings'
+import { getMarket, markets, type MarketId } from '../domain/markets'
 import { integrationCatalog, type IntegrationId } from '../integrations/catalog'
-import type { ProductId } from '../domain/types'
+import type { Claim, ProductId } from '../domain/types'
 import { useApp } from '../state/AppContext'
 import { backupFileName, createBackup, readBackup, type BackupSummary } from '../state/backup'
-import { browserStorage, discardUnreadable, type AppState } from '../state/storage'
+import { useEvidence } from '../state/EvidenceContext'
+import { usePendingEvidence } from '../state/pendingEvidence'
+import { browserStorage, discardUnreadable, emptyState, type AppState } from '../state/storage'
 
 /** Browsers keep about 5 MB for each site, so a larger file could never be restored. */
 const MAX_BACKUP_BYTES = 5 * 1024 * 1024
@@ -43,12 +47,17 @@ function fromPercent(value: string): number {
 }
 
 export function AdminPage() {
-  const { state, dispatch } = useApp()
+  const { state, dispatch, replaceAndSave } = useApp()
+  const { keepOnly } = useEvidence()
+  const { pending, beginDataReplacement } = usePendingEvidence()
+  const [filesLeft, setFilesLeft] = useState(false)
   const [draft, setDraft] = useState<PlatformSettings>(state.settings)
   const [errors, setErrors] = useState<string[]>([])
   const [saved, setSaved] = useState(false)
   const [confirmingReset, setConfirmingReset] = useState(false)
   const [recoveryClearFailed, setRecoveryClearFailed] = useState(false)
+  const [stateSaveFailed, setStateSaveFailed] = useState(false)
+  const [savingState, setSavingState] = useState(false)
   const [checking, setChecking] = useState<IntegrationId | null>(null)
   const [checks, setChecks] = useState<Record<string, { ok: boolean; message: string }>>({})
   const [restore, setRestore] = useState<RestoreStep | null>(null)
@@ -109,6 +118,7 @@ export function AdminPage() {
       ...draft,
       brandName: draft.brandName.trim(),
       supportEmail: draft.supportEmail.trim(),
+      taxLabel: draft.taxLabel.trim(),
     }
     const found = validateSettings(settings)
     setErrors(found)
@@ -133,33 +143,52 @@ export function AdminPage() {
     setRestore((current) => (current?.step === 'restored' ? null : current))
   }
 
-  function clearData() {
+  /** Deletes the stored claim files that no claim refers to any more. */
+  async function dropFiles(claims: Claim[]) {
+    setFilesLeft(false)
     try {
-      const storage = browserStorage()
-      if (!storage) throw new Error('Storage unavailable')
-      discardUnreadable(storage)
-      setRecoveryClearFailed(false)
+      await keepOnly(
+        claims.flatMap((claim) => (claim.attachments ?? []).flatMap(({ id }) => (id ? [id] : []))),
+      )
     } catch {
-      setRecoveryClearFailed(true)
+      setFilesLeft(true)
     }
-    dispatch({ type: 'state/reset' })
-    setConfirmingReset(false)
-    setRestore(null)
+  }
+
+  async function clearData() {
+    const release = beginDataReplacement()
+    if (!release) return
+    setSavingState(true)
+    setStateSaveFailed(false)
+    try {
+      const cleared = { ...emptyState, settings: state.settings }
+      if (!(await replaceAndSave(cleared, { discardUnreadable: true }))) {
+        setStateSaveFailed(true)
+        return
+      }
+      try {
+        const storage = browserStorage()
+        if (!storage) throw new Error('Storage unavailable')
+        discardUnreadable(storage)
+        setRecoveryClearFailed(false)
+      } catch {
+        setRecoveryClearFailed(true)
+      }
+      setConfirmingReset(false)
+      setRestore(null)
+      await dropFiles([])
+    } finally {
+      release()
+      setSavingState(false)
+    }
   }
 
   function downloadBackup() {
     const now = new Date()
-    const url = URL.createObjectURL(
+    downloadBlob(
       new Blob([createBackup(state, now)], { type: 'application/json' }),
+      backupFileName(state.settings.brandName, now),
     )
-    const link = document.createElement('a')
-    link.href = url
-    link.download = backupFileName(state.settings.brandName, now)
-    document.body.append(link)
-    link.click()
-    link.remove()
-    // Some browsers read the file after the click has returned, so the URL is kept for a while.
-    window.setTimeout(() => URL.revokeObjectURL(url), 40_000)
   }
 
   async function chooseBackup(event: ChangeEvent<HTMLInputElement>) {
@@ -194,14 +223,27 @@ export function AdminPage() {
     )
   }
 
-  function restoreBackup(restored: AppState) {
-    dispatch({ type: 'state/replaced', state: restored })
-    setDraft(restored.settings)
-    setErrors([])
-    setSaved(false)
-    setChecks({})
-    setConfirmingReset(false)
-    setRestore({ step: 'restored' })
+  async function restoreBackup(restored: AppState) {
+    const release = beginDataReplacement()
+    if (!release) return
+    setSavingState(true)
+    setStateSaveFailed(false)
+    try {
+      if (!(await replaceAndSave(restored))) {
+        setStateSaveFailed(true)
+        return
+      }
+      setDraft(restored.settings)
+      setErrors([])
+      setSaved(false)
+      setChecks({})
+      setConfirmingReset(false)
+      setRestore({ step: 'restored' })
+      await dropFiles(restored.claims)
+    } finally {
+      release()
+      setSavingState(false)
+    }
   }
 
   function cancelRestore() {
@@ -283,6 +325,27 @@ export function AdminPage() {
             />
             <span className="field__help">Where customers are told to go for help.</span>
           </div>
+          <div className="field">
+            <label htmlFor="market">Market</label>
+            <select
+              id="market"
+              value={draft.market}
+              onChange={(event) => {
+                const market = getMarket(event.target.value as MarketId)
+                update({ market: market.id, taxLabel: market.taxLabel, taxRate: market.taxRate })
+              }}
+            >
+              {markets.map((market) => (
+                <option key={market.id} value={market.id}>
+                  {market.name}
+                </option>
+              ))}
+            </select>
+            <span className="field__help">
+              Sets how postcodes are checked and how dates and numbers are written, and suggests a
+              tax name and rate for you to check. Prices stay in pounds.
+            </span>
+          </div>
         </section>
 
         <section className="card">
@@ -312,7 +375,16 @@ export function AdminPage() {
         <div className="grid grid--two">
           <div className="card">
             <div className="field">
-              <label htmlFor="taxRate">Insurance premium tax (%)</label>
+              <label htmlFor="taxLabel">Name of the tax</label>
+              <input
+                id="taxLabel"
+                type="text"
+                value={draft.taxLabel}
+                onChange={(event) => update({ taxLabel: event.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="taxRate">{draft.taxLabel.trim() || 'Tax'} (%)</label>
               <input
                 id="taxRate"
                 type="number"
@@ -471,13 +543,20 @@ export function AdminPage() {
 
       <section className="section">
         <h2>Data</h2>
+        {pending.length > 0 && (
+          <div className="alert alert--error" role="alert">
+            Photos or documents are still being saved or need attention. Return to Claims to retry
+            or discard them before restoring a backup or clearing data.
+          </div>
+        )}
         <div className="grid grid--two">
           <section className="card">
             <h3>Back up and restore</h3>
             <p className="field__help">
               Everything is stored in this browser only. Download a backup to keep a copy of the
               quotes, policies, claims and settings, or restore one to move the platform to another
-              browser. Backup files are not encrypted, so keep them somewhere safe.
+              browser. The photos and documents added to claims are not in the file, only their
+              details. Backup files are not encrypted, so keep them somewhere safe.
             </p>
             <div className="button-row">
               <button type="button" className="button" onClick={downloadBackup}>
@@ -513,13 +592,15 @@ export function AdminPage() {
                     <button
                       type="button"
                       className="button button--danger"
-                      onClick={() => restoreBackup(restore.state)}
+                      disabled={savingState || pending.length > 0}
+                      onClick={() => void restoreBackup(restore.state)}
                     >
-                      Restore this backup
+                      {savingState ? 'Saving backup…' : 'Restore this backup'}
                     </button>
                     <button
                       type="button"
                       className="button button--secondary"
+                      disabled={savingState}
                       onClick={cancelRestore}
                     >
                       Cancel
@@ -527,6 +608,12 @@ export function AdminPage() {
                   </>
                 }
               >
+                {stateSaveFailed && (
+                  <p className="alert alert--error" role="alert">
+                    The backup could not be saved. Existing records and claim files have not been
+                    changed. Free up browser storage and try again.
+                  </p>
+                )}
                 <p data-testid="backup-summary">
                   <strong>{restore.fileName}</strong>
                   {backupContents(restore.summary)}
@@ -539,7 +626,8 @@ export function AdminPage() {
                 )}
                 <p className="field__help">
                   Restoring replaces all of the quotes, policies, claims and settings in this
-                  browser.
+                  browser. Stored claim photos and documents not referenced by the backup will be
+                  deleted. The backup does not contain the files themselves.
                 </p>
               </ConfirmPanel>
             )}
@@ -557,13 +645,25 @@ export function AdminPage() {
           <section className="card">
             <h3>Clear data</h3>
             <p className="field__help">
-              Clearing the data removes every quote, policy and claim stored in this browser. The
-              platform settings above are kept.
+              Clearing the data removes every quote, policy, claim and claim file stored in this
+              browser. The platform settings above are kept.
             </p>
+            {filesLeft && (
+              <div className="alert alert--error" role="alert">
+                Files from earlier claims could not be removed. Clear this site's browser storage to
+                remove them.
+              </div>
+            )}
             {recoveryClearFailed && (
               <div className="alert alert--error" role="alert">
                 The unreadable recovery copy could not be removed. Clear this site's browser storage
                 to remove it.
+              </div>
+            )}
+            {stateSaveFailed && (
+              <div className="alert alert--error" role="alert">
+                The data could not be saved as cleared. Records and claim files have not been
+                changed. Free up browser storage and try again.
               </div>
             )}
             <div className="button-row">
@@ -573,12 +673,18 @@ export function AdminPage() {
                     This cannot be undone. Unreadable recovery data is also discarded. Download a
                     backup first if you may need the data again.
                   </span>
-                  <button type="button" className="button button--danger" onClick={clearData}>
-                    Yes, clear all data
+                  <button
+                    type="button"
+                    className="button button--danger"
+                    disabled={savingState || pending.length > 0}
+                    onClick={() => void clearData()}
+                  >
+                    {savingState ? 'Saving…' : 'Yes, clear all data'}
                   </button>
                   <button
                     type="button"
                     className="button button--secondary"
+                    disabled={savingState}
                     onClick={() => setConfirmingReset(false)}
                   >
                     Keep data

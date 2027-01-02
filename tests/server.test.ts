@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createApiServer, rateLimitKey, type ApiOptions } from '../server/app'
-import { fileStore, memoryStore, type StateStore } from '../server/store'
+import { fileStore, memoryStore, readServerState, type ServerState, type StateStore } from '../server/store'
+import { previewRenewal } from '../src/domain/policies'
 import { defaultSettings } from '../src/domain/settings'
 import { emptyState } from '../src/state/storage'
 
@@ -27,6 +28,20 @@ const quoteRequest = {
   riskAnswers: { destination: 'europe', tripType: 'single' },
 }
 
+const motorQuoteRequest = {
+  productId: 'auto',
+  applicant: {
+    fullName: 'Alex Turner',
+    email: 'alex@example.com',
+    dateOfBirth: '1986-01-01',
+    postcode: 'M1 2AB',
+  },
+  sumInsured: 150000,
+  excess: 500,
+  coverageIds: [],
+  riskAnswers: { usage: 'social', claims: 'none', parking: 'driveway' },
+}
+
 let clock = new Date('2026-03-01T09:30:00.000Z')
 const closers: (() => Promise<void>)[] = []
 
@@ -45,6 +60,7 @@ async function start(options: Partial<ApiOptions> = {}) {
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   return {
     store,
+    server,
     call: (path: string, init: RequestInit = {}) =>
       fetch(`${base}${path}`, { ...init, headers: { ...authorization, ...init.headers } }),
     raw: (path: string, init: RequestInit = {}) => fetch(`${base}${path}`, init),
@@ -55,9 +71,13 @@ function post(body: unknown, method = 'POST'): RequestInit {
   return { method, headers: json, body: JSON.stringify(body) }
 }
 
-async function buyPolicy(api: Awaited<ReturnType<typeof start>>) {
+async function buyPolicy(
+  api: Awaited<ReturnType<typeof start>>,
+  frequency?: 'annual' | 'monthly',
+) {
   const { quote } = await (await api.call('/api/quotes', post(quoteRequest))).json()
-  const { policy } = await (await api.call(`/api/quotes/${quote.id}/accept`, { method: 'POST' })).json()
+  const acceptance = frequency ? post({ frequency }) : { method: 'POST' }
+  const { policy } = await (await api.call(`/api/quotes/${quote.id}/accept`, acceptance)).json()
   return { quote, policy }
 }
 
@@ -186,17 +206,263 @@ describe('API server', () => {
   it('cancels with a refund and renews inside the renewal window', async () => {
     const api = await start()
     const { policy } = await buyPolicy(api)
-    expect((await api.call(`/api/policies/${policy.policyNumber}/renew`, { method: 'POST' })).status).toBe(409)
+    expect(
+      (
+        await api.call(`/api/policies/${policy.policyNumber}/renew/preview`, {
+          method: 'POST',
+        })
+      ).status,
+    ).toBe(409)
 
     clock = new Date('2027-02-20T09:30:00.000Z')
-    const renewed = await api.call(`/api/policies/${policy.policyNumber}/renew`, { method: 'POST' })
+    const firstRenewal = await (
+      await api.call(`/api/policies/${policy.policyNumber}/renew/preview`, { method: 'POST' })
+    ).json()
+    const changedSettings = await api.call(
+      '/api/settings',
+      post({ ...defaultSettings, taxRate: 0.2 }, 'PUT'),
+    )
+    expect(changedSettings.status).toBe(200)
+    const staleRenewal = await api.call(
+      `/api/policies/${policy.policyNumber}/renew`,
+      post({ agreedPremium: firstRenewal.preview }),
+    )
+    expect(staleRenewal.status).toBe(422)
+    const unchanged = await api.call(`/api/policies/${policy.policyNumber}`)
+    expect(unchanged.status).toBe(200)
+    expect((await unchanged.json()).policy.endDate).toBe(policy.endDate)
+
+    const renewal = await (
+      await api.call(`/api/policies/${policy.policyNumber}/renew/preview`, { method: 'POST' })
+    ).json()
+    const renewed = await api.call(
+      `/api/policies/${policy.policyNumber}/renew`,
+      post({ agreedPremium: renewal.preview }),
+    )
     expect(renewed.status).toBe(200)
     expect((await renewed.json()).policy.endDate).toBe('2028-03-01T09:30:00.000Z')
 
-    const cancelled = await api.call(`/api/policies/${policy.policyNumber}/cancel`, { method: 'POST' })
+    const firstCancellation = await (
+      await api.call(`/api/policies/${policy.policyNumber}/cancel/preview`, { method: 'POST' })
+    ).json()
+    clock = new Date('2027-02-25T09:30:00.000Z')
+    const staleCancellation = await api.call(
+      `/api/policies/${policy.policyNumber}/cancel`,
+      post({ agreedBalance: firstCancellation.preview.balance }),
+    )
+    expect(staleCancellation.status).toBe(422)
+    const cancellation = await (
+      await api.call(`/api/policies/${policy.policyNumber}/cancel/preview`, { method: 'POST' })
+    ).json()
+    const cancelled = await api.call(
+      `/api/policies/${policy.policyNumber}/cancel`,
+      post({ agreedBalance: cancellation.preview.balance }),
+    )
     expect(cancelled.status).toBe(200)
-    expect((await cancelled.json()).policy).toMatchObject({ status: 'cancelled', refund: 94.08 })
-    expect((await api.call(`/api/policies/${policy.policyNumber}/cancel`, { method: 'POST' })).status).toBe(409)
+    expect((await cancelled.json()).policy).toMatchObject({
+      status: 'cancelled',
+      refund: cancellation.preview.refund,
+    })
+    expect(
+      (
+        await api.call(
+          `/api/policies/${policy.policyNumber}/cancel`,
+          post({ agreedBalance: cancellation.preview.balance }),
+        )
+      ).status,
+    ).toBe(409)
+  })
+
+  it('accepts body-less cancellations while validating supplied agreements', async () => {
+    const api = await start()
+    const { policy } = await buyPolicy(api, 'monthly')
+    const path = `/api/policies/${policy.policyNumber}/cancel`
+    clock = new Date('2026-03-15T09:30:00.000Z')
+
+    expect((await api.call(path, post({}))).status).toBe(422)
+    expect((await api.call(path, post(null))).status).toBe(422)
+    expect((await api.call(path, { method: 'POST', body: 'not json' })).status).toBe(415)
+    expect((await api.call(path, { method: 'POST', headers: json, body: '{' })).status).toBe(400)
+
+    const { preview } = await (await api.call(`${path}/preview`, { method: 'POST' })).json()
+    const cancelled = await api.call(path, { method: 'POST' })
+    expect(cancelled.status).toBe(200)
+    expect((await cancelled.json()).policy).toMatchObject({
+      status: 'cancelled',
+      refund: preview.refund,
+    })
+    expect((await api.call(path, { method: 'POST', headers: json })).status).toBe(409)
+  })
+
+  it('accepts body-less renewals using current terms while validating supplied bodies', async () => {
+    const api = await start()
+    const { policy } = await buyPolicy(api, 'monthly')
+    const path = `/api/policies/${policy.policyNumber}/renew`
+    expect((await api.call(path, { method: 'POST' })).status).toBe(409)
+    clock = new Date('2027-02-20T09:30:00.000Z')
+
+    expect((await api.call(path, post({}))).status).toBe(422)
+    expect((await api.call(path, post(null))).status).toBe(422)
+    expect((await api.call(path, { method: 'POST', body: 'not json' })).status).toBe(415)
+    expect((await api.call(path, { method: 'POST', headers: json, body: '{' })).status).toBe(400)
+
+    const before = await (await api.call(`${path}/preview`, { method: 'POST' })).json()
+    expect((await api.call('/api/settings', post({ ...defaultSettings, monthlyLoading: 0.2 }, 'PUT'))).status).toBe(200)
+    expect((await api.call(path, post({ agreedPremium: before.preview }))).status).toBe(422)
+    const { preview } = await (await api.call(`${path}/preview`, { method: 'POST' })).json()
+    expect(preview.premium.monthly).not.toBe(before.preview.premium.monthly)
+    const renewed = await api.call(path, { method: 'POST', headers: json })
+    expect(renewed.status).toBe(200)
+    expect((await renewed.json()).policy).toMatchObject({
+      endDate: preview.endDate,
+      premium: preview.premium,
+    })
+    expect((await api.call(path, { method: 'POST' })).status).toBe(409)
+  })
+
+  it('uses the updated terms when a body-less renewal waits for another change', async () => {
+    const backing = memoryStore()
+    let pause = false
+    let saving!: () => void
+    let release!: () => void
+    const started = new Promise<void>((resolve) => { saving = resolve })
+    const blocked = new Promise<void>((resolve) => { release = resolve })
+    const store: StateStore = {
+      load: () => backing.load(),
+      save: async (state) => {
+        if (pause) {
+          pause = false
+          saving()
+          await blocked
+        }
+        await backing.save(state)
+      },
+    }
+    const api = await start({ store })
+    const { policy } = await buyPolicy(api, 'monthly')
+    clock = new Date('2027-02-20T09:30:00.000Z')
+    const settings = { ...defaultSettings, monthlyLoading: 0.2 }
+    const expected = previewRenewal(policy, { on: clock, settings, existingPolicies: 0 })
+    const path = `/api/policies/${policy.policyNumber}/renew`
+    pause = true
+    const update = api.call('/api/settings', post(settings, 'PUT'))
+    await started
+    const arrived = new Promise<void>((resolve) => {
+      api.server.prependOnceListener('request', () => resolve())
+    })
+    const renewal = api.call(path, { method: 'POST' })
+    try {
+      await arrived
+    } finally {
+      release()
+    }
+    expect((await update).status).toBe(200)
+    const response = await renewal
+    expect(response.status).toBe(200)
+    expect((await response.json()).policy.premium).toEqual(expected.premium)
+  })
+
+  it('confirms the monthly-loaded renewal breakdown and uses execution time for a lapsed renewal', async () => {
+    const api = await start()
+    const { policy } = await buyPolicy(api, 'monthly')
+    clock = new Date('2027-02-20T09:30:00.000Z')
+    const malformed = await api.call(
+      `/api/policies/${policy.policyNumber}/renew`,
+      post({
+        agreedPremium: {
+          lapsed: 'false',
+          startDate: {},
+          endDate: [],
+          premium: {},
+          terms: null,
+        },
+      }),
+    )
+    expect(malformed.status).toBe(422)
+    const original = await (
+      await api.call(`/api/policies/${policy.policyNumber}/renew/preview`, { method: 'POST' })
+    ).json()
+
+    const changedSettings = await api.call(
+      '/api/settings',
+      post({ ...defaultSettings, monthlyLoading: 0.2 }, 'PUT'),
+    )
+    expect(changedSettings.status).toBe(200)
+    const stale = await api.call(
+      `/api/policies/${policy.policyNumber}/renew`,
+      post({ agreedPremium: original.preview }),
+    )
+    expect(stale.status).toBe(422)
+
+    const fresh = await (
+      await api.call(`/api/policies/${policy.policyNumber}/renew/preview`, { method: 'POST' })
+    ).json()
+    expect(fresh.preview.premium.total).toBe(original.preview.premium.total)
+    expect(fresh.preview.premium.monthly).not.toBe(original.preview.premium.monthly)
+
+    clock = new Date('2027-03-02T09:30:00.000Z')
+    const lapsed = await (
+      await api.call(`/api/policies/${policy.policyNumber}/renew/preview`, { method: 'POST' })
+    ).json()
+    expect(lapsed.preview.lapsed).toBe(true)
+    clock = new Date('2027-03-02T09:31:00.000Z')
+    const renewed = await api.call(
+      `/api/policies/${policy.policyNumber}/renew`,
+      post({ agreedPremium: lapsed.preview }),
+    )
+    expect(renewed.status).toBe(200)
+    expect((await renewed.json()).policy.startDate).toBe(clock.toISOString())
+  })
+
+  it('rejects a renewal preview when a new policy changes the loyalty discount', async () => {
+    const api = await start()
+    const { policy } = await buyPolicy(api)
+    clock = new Date('2027-02-20T09:30:00.000Z')
+    const previous = await (
+      await api.call(`/api/policies/${policy.policyNumber}/renew/preview`, { method: 'POST' })
+    ).json()
+
+    await buyPolicy(api)
+    const rejected = await api.call(
+      `/api/policies/${policy.policyNumber}/renew`,
+      post({ agreedPremium: previous.preview }),
+    )
+    expect(rejected.status).toBe(422)
+    const after = await (
+      await api.call(`/api/policies/${policy.policyNumber}/renew/preview`, { method: 'POST' })
+    ).json()
+    expect(after.preview.premium.loyaltyDiscount).toBeGreaterThan(
+      previous.preview.premium.loyaltyDiscount,
+    )
+    expect((await (await api.call(`/api/policies/${policy.policyNumber}`)).json()).policy.endDate)
+      .toBe(policy.endDate)
+  })
+
+  it('preserves the established refund for cancellation after an early renewal', async () => {
+    const api = await start()
+    const { policy } = await buyPolicy(api)
+    clock = new Date('2027-02-20T09:30:00.000Z')
+
+    const renewal = await (
+      await api.call(`/api/policies/${policy.policyNumber}/renew/preview`, { method: 'POST' })
+    ).json()
+    expect(
+      (
+        await api.call(
+          `/api/policies/${policy.policyNumber}/renew`,
+          post({ agreedPremium: renewal.preview }),
+        )
+      ).status,
+    ).toBe(200)
+    const cancellation = await (
+      await api.call(`/api/policies/${policy.policyNumber}/cancel/preview`, { method: 'POST' })
+    ).json()
+    const cancelled = await api.call(
+      `/api/policies/${policy.policyNumber}/cancel`,
+      post({ agreedBalance: cancellation.preview.balance }),
+    )
+
+    expect((await cancelled.json()).policy.refund).toBe(96.4)
   })
 
   it('validates and saves settings', async () => {
@@ -215,6 +481,78 @@ describe('API server', () => {
     const offSale = await api.call('/api/quotes', post(quoteRequest))
     expect(offSale.status).toBe(422)
     expect((await offSale.json()).errors).toEqual(['Travel insurance is not on sale.'])
+  })
+
+  it('uses the configured market locale in adjustment validation', async () => {
+    const api = await start()
+    const settings = await api.call(
+      '/api/settings',
+      post({ ...defaultSettings, market: 'DE' }, 'PUT'),
+    )
+    expect(settings.status).toBe(200)
+
+    const created = await api.call(
+      '/api/quotes',
+      post({
+        ...quoteRequest,
+        applicant: { ...quoteRequest.applicant, postcode: '10115' },
+      }),
+    )
+    expect(created.status).toBe(201)
+    const { quote } = await created.json()
+    const accepted = await api.call(`/api/quotes/${quote.id}/accept`, { method: 'POST' })
+    expect(accepted.status).toBe(201)
+    const { policy } = await accepted.json()
+    const preview = await api.call(
+      `/api/policies/${policy.policyNumber}/adjustments/preview`,
+      post({ sumInsured: 1 }),
+    )
+    expect(preview.status).toBe(422)
+    const [error] = (await preview.json()).errors
+    expect(error).toContain('500')
+    expect(error).toContain('25.000')
+    expect(error).not.toContain('£25,000')
+
+    const change = { sumInsured: 10000 }
+    const validPreview = await api.call(
+      `/api/policies/${policy.policyNumber}/adjustments/preview`,
+      post(change),
+    )
+    expect(validPreview.status).toBe(200)
+    const { preview: agreedPreview } = await validPreview.json()
+    const applied = await api.call(
+      `/api/policies/${policy.policyNumber}/adjustments`,
+      post({ ...change, agreedPreview }),
+    )
+    expect(applied.status).toBe(200)
+    const [endorsement] = (await applied.json()).policy.endorsements
+    expect(endorsement.changes[0].to).toContain('10.000')
+  })
+
+  it('rejects non-positive anchored motor premiums on preview and confirmation', async () => {
+    const api = await start()
+    const created = await api.call('/api/quotes', post(motorQuoteRequest))
+    const { quote } = await created.json()
+    const accepted = await api.call(`/api/quotes/${quote.id}/accept`, { method: 'POST' })
+    const { policy } = await accepted.json()
+    api.store.saved.policies[0] = {
+      ...api.store.saved.policies[0],
+      premium: { ...policy.premium, total: 1, monthly: 1 },
+    }
+
+    const path = `/api/policies/${policy.policyNumber}`
+    const preview = await api.call(`${path}/adjustments/preview`, post({ sumInsured: 2000 }))
+    expect(preview.status).toBe(422)
+    expect((await preview.json()).errors).toContain(
+      'This change would make the premium for a period of cover non-positive and cannot be made.',
+    )
+
+    const confirmation = await api.call(path + '/adjustments', post({ sumInsured: 2000 }))
+    expect(confirmation.status).toBe(422)
+    expect((await confirmation.json()).errors).toContain(
+      'This change would make the premium for a period of cover non-positive and cannot be made.',
+    )
+    expect(api.store.saved.policies[0].sumInsured).toBe(150000)
   })
 
   it('backs up and restores the data', async () => {
@@ -322,6 +660,155 @@ describe('fileStore', () => {
 
   afterEach(async () => {
     await rm(directory, { recursive: true, force: true })
+  })
+
+  it('raises shared sequences to counters kept in customer books', () => {
+    const state = readServerState({
+      ...emptyState,
+      sequences: { quote: 1, policy: 2, claim: 3 },
+      customers: [
+        {
+          id: 'customer-1',
+          name: 'Ana',
+          email: 'ana@example.com',
+          passwordHash: 'hash',
+          createdAt: '2026-03-01T09:30:00.000Z',
+          sessions: [],
+          quotes: [],
+          policies: [],
+          claims: [],
+          dismissedNotifications: [],
+          sequences: { quote: 8, policy: 12, claim: 5 },
+        },
+      ],
+    })
+    expect(state?.sequences).toEqual({ quote: 8, policy: 12, claim: 5 })
+  })
+
+  it.each([
+    ['quotes collection', { quotes: {} }],
+    ['quote record', { quotes: [null] }],
+    ['policy record', { policies: [null] }],
+    ['claim record', { claims: [null] }],
+    ['dismissed notification record', { dismissedNotifications: [null] }],
+    ['notification record', { notified: [null] }],
+    ['sequence collection', { sequences: [] }],
+    ['sequence counter', { sequences: { quote: -1 } }],
+    [
+      'customer session record',
+      {
+        customers: [
+          {
+            id: 'customer-1',
+            name: 'Ana',
+            email: 'ana@example.com',
+            passwordHash: 'hash',
+            createdAt: '2026-03-01T09:30:00.000Z',
+            sessions: [null],
+          },
+        ],
+      },
+    ],
+    [
+      'customer session collection',
+      {
+        customers: [
+          {
+            id: 'customer-1',
+            name: 'Ana',
+            email: 'ana@example.com',
+            passwordHash: 'hash',
+            createdAt: '2026-03-01T09:30:00.000Z',
+            sessions: {},
+          },
+        ],
+      },
+    ],
+    [
+      'customer book collection',
+      {
+        customers: [
+          {
+            id: 'customer-1',
+            name: 'Ana',
+            email: 'ana@example.com',
+            passwordHash: 'hash',
+            createdAt: '2026-03-01T09:30:00.000Z',
+            quotes: {},
+          },
+        ],
+      },
+    ],
+    [
+      'customer book record',
+      {
+        customers: [
+          {
+            id: 'customer-1',
+            name: 'Ana',
+            email: 'ana@example.com',
+            passwordHash: 'hash',
+            createdAt: '2026-03-01T09:30:00.000Z',
+            quotes: [null],
+          },
+        ],
+      },
+    ],
+    [
+      'customer sequence counter',
+      {
+        customers: [{
+          id: 'customer-1', name: 'Ana', email: 'ana@example.com',
+          passwordHash: 'hash', createdAt: '2026-03-01T09:30:00.000Z',
+          sequences: { quote: 'invalid' },
+        }],
+      },
+    ],
+  ])('refuses a malformed %s instead of dropping it', (_description, malformed) => {
+    expect(readServerState({ ...emptyState, ...malformed })).toBeUndefined()
+  })
+
+  it.each(['quotes', 'policies', 'claims'] as const)(
+    'rejects malformed %s in customer books without rewriting the file',
+    async (collection) => {
+      directory = await mkdtemp(join(tmpdir(), 'advantage-'))
+      const path = join(directory, 'data.json')
+      const raw = JSON.stringify({
+        ...emptyState,
+        customers: [{
+          id: 'customer-1', name: 'Ana', email: 'ana@example.com',
+          passwordHash: 'hash', createdAt: '2026-03-01T09:30:00.000Z',
+          [collection]: [{}],
+        }],
+      })
+      await writeFile(path, raw)
+      await expect(fileStore(path).load()).rejects.toThrow(/cannot be read/)
+      expect(await readFile(path, 'utf8')).toBe(raw)
+    },
+  )
+
+  it('continues reading legacy state with omitted optional collections', () => {
+    const legacy: Record<string, unknown> = { ...emptyState }
+    delete legacy.dismissedNotifications
+    delete legacy.customers
+    delete legacy.notified
+
+    expect(readServerState(legacy)).toMatchObject({
+      quotes: [],
+      policies: [],
+      claims: [],
+      dismissedNotifications: [],
+      notified: [],
+      customers: [],
+    })
+  })
+
+  it('reconciles references in a large book without overflowing function arguments', () => {
+    const quotes = Array.from({ length: 150_000 }, (_, index) => ({
+      reference: `QT-${index + 1}`,
+    })) as unknown as ServerState['quotes']
+
+    expect(memoryStore({ ...emptyState, quotes }).saved.sequences.quote).toBe(150_000)
   })
 
   it('keeps the data between restarts in a file only the owner can read', async () => {
