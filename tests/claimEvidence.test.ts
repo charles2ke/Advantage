@@ -135,7 +135,48 @@ describe('extractClaimDetails', () => {
     }
     const started = performance.now()
     expect(extractClaimDetails(`Amount: x${' '.repeat(200_000)}y`, policies).amountClaimed).toBeUndefined()
+    expect(extractClaimDetails(`Amount: 1${'.'.repeat(200_000)}2`, policies).amountClaimed).toBeUndefined()
     expect(performance.now() - started).toBeLessThan(1000)
+  })
+
+  it('reads localized labelled and currency-prefixed amounts without accepting partial numbers', () => {
+    for (const [locale, amount] of [
+      ['de-DE', '1.234,56'],
+      ['fr-FR', '1\u00a0234,56'],
+      ['fr-FR', '1\u202f234,56'],
+      ['fr-FR', '1 234,56'],
+    ]) {
+      expect(extractClaimDetails(`Total: ${amount}`, policies, locale).amountClaimed).toBe(1234.56)
+      expect(extractClaimDetails(`Repair costs €${amount}`, policies, locale).amountClaimed).toBe(1234.56)
+    }
+    for (const [locale, amount] of [
+      ['de-DE', '1,234.56'],
+      ['de-DE', '12.34'],
+      ['fr-FR', '1.234,56'],
+      ['fr-FR', '1 23,45'],
+      ['fr-FR', '1\u2009234,56'],
+      ['en-GB', '1.234,56'],
+      ['en-GB', "1'234"],
+      ['en-GB', '1e3'],
+      ['en-GB', '2026-05-20'],
+      ['en-GB', '123-456'],
+      ['en-GB', '123abc'],
+      ['es-ES', '1.234,56'],
+    ]) {
+      expect(extractClaimDetails(`Total: €${amount}`, policies, locale).amountClaimed).toBeUndefined()
+      expect(extractClaimDetails(`Repair costs €${amount}`, policies, locale).amountClaimed).toBeUndefined()
+    }
+    expect(extractClaimDetails('Total: EUR 1.234,56', policies, 'de-DE').amountClaimed).toBe(1234.56)
+    expect(extractClaimDetails('Repair costs EUR 1\u00a0234,56', policies, 'fr-FR').amountClaimed).toBe(1234.56)
+    expect(extractClaimDetails('Repair costs £2,350.', policies).amountClaimed).toBe(2350)
+    for (const text of [
+      'Total: -1,250.50',
+      'Total: (£1,250)',
+      'Refund: -£100',
+      'Total: − EUR 1.234,56',
+    ]) {
+      expect(extractClaimDetails(text, policies, text.includes('EUR') ? 'de-DE' : 'en-GB').amountClaimed).toBeUndefined()
+    }
   })
 
   it('falls back to the first date, the largest sum and the first sentence', () => {
@@ -228,6 +269,20 @@ describe('readPdfText with hostile files', () => {
 })
 
 describe('readClaimFile', () => {
+  it('reads localized amounts in text files, PDFs and OCR', async () => {
+    for (const [locale, amount] of [['de-DE', '1.234,56'], ['fr-FR', '1\u00a0234,56']]) {
+      for (const text of [`Total: ${amount}`, `Repair costs EUR ${amount}`]) {
+        const note = new File([text], 'note.txt', { type: 'text/plain' })
+        const document = new File([pdf(`BT (${text}) Tj ET`, true)], 'report.pdf', { type: 'application/pdf' })
+        const photo = new File([new Uint8Array([1, 2, 3])], 'report.png', { type: 'image/png' })
+        for (const file of [note, document]) {
+          expect((await readClaimFile(file, policies, undefined, locale)).amountClaimed).toBe(1234.56)
+        }
+        expect((await readClaimFile(photo, policies, async () => text, locale)).amountClaimed).toBe(1234.56)
+      }
+    }
+  })
+
   it('passes the locale through text, PDF and recognised image files', async () => {
     const text = 'Date of incident: 03/04/2026'
     const note = new File([text], 'note.txt', { type: 'text/plain' })
@@ -318,6 +373,13 @@ describe('readClaimFile', () => {
     expect(recognise).toHaveBeenCalledOnce()
     await expect(readClaimFile(file, policies, async () => Promise.reject(new Error('OCR failed'))))
       .resolves.toEqual({ policyNumber: 'ADV-AUTO-000001' })
+
+    for (const [locale, text] of [
+      ['de-DE', 'Total: 1.234,56'],
+      ['fr-FR', 'Repair costs EUR 1\u202f234,56'],
+    ]) {
+      expect((await readClaimFile(file, policies, async () => text, locale)).amountClaimed).toBe(1234.56)
+    }
 
     const textOnlyRecogniser = vi.fn(async () => 'Amount claimed: £999')
     const textOnly = new File([pdf('BT (Total: 99) Tj ET', false)], 'text.pdf', {

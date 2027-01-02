@@ -222,7 +222,7 @@ function PasswordRaceControls() {
   )
 }
 
-async function createAccount(user: ReturnType<typeof userEvent.setup>) {
+async function createAccount(user: ReturnType<typeof userEvent.setup>, acknowledge = true) {
   window.location.hash = '/account'
   renderApp()
   // The name is filled in from the latest quote, when there is one.
@@ -233,6 +233,7 @@ async function createAccount(user: ReturnType<typeof userEvent.setup>) {
   await user.type(screen.getByLabelText('Confirm password'), PASSWORD)
   await user.click(screen.getByRole('button', { name: 'Create account and encrypt my data' }))
   await screen.findByRole('button', { name: 'Lock now' })
+  if (acknowledge) await user.click(screen.getByRole('button', { name: 'I have kept my recovery key' }))
 }
 
 async function createAccountWithRaceControls(user: ReturnType<typeof userEvent.setup>) {
@@ -248,9 +249,45 @@ async function createAccountWithRaceControls(user: ReturnType<typeof userEvent.s
   await user.type(screen.getByLabelText('Confirm password'), PASSWORD)
   await user.click(screen.getByRole('button', { name: 'Create account and encrypt my data' }))
   await screen.findByRole('button', { name: 'Lock now' })
+  await user.click(screen.getByRole('button', { name: 'I have kept my recovery key' }))
 }
 
 describe('Account and encryption', () => {
+  it('keeps an unacknowledged recovery key when either lock action is requested', async () => {
+    const user = userEvent.setup()
+    function DiscardControl() {
+      const { discardAndLock } = useAccount()
+      const [error, setError] = useState('')
+      return (
+        <>
+          <button type="button" onClick={() => {
+            try { discardAndLock() } catch (caught) {
+              setError(caught instanceof Error ? caught.message : 'Failed')
+            }
+          }}>Discard and lock directly</button>
+          <output data-testid="discard-error">{error}</output>
+        </>
+      )
+    }
+    window.location.hash = '/account'
+    render(<AppProvider><App /><DiscardControl /></AppProvider>)
+    await user.clear(screen.getByLabelText('Your name'))
+    await user.type(screen.getByLabelText('Your name'), 'Sam Okafor')
+    await user.type(screen.getByLabelText('Password'), PASSWORD)
+    await user.type(screen.getByLabelText('Confirm password'), PASSWORD)
+    await user.click(screen.getByRole('button', { name: 'Create account and encrypt my data' }))
+    await screen.findByRole('heading', { name: 'Keep your recovery key' })
+    const key = document.querySelector('.recovery-key')!.textContent!
+    await user.click(screen.getByRole('button', { name: 'Lock now' }))
+    expect(await screen.findByText(/acknowledge your recovery key before locking/i)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Discard and lock directly' }))
+    expect(screen.getByTestId('discard-error')).toHaveTextContent(/acknowledge your recovery key/i)
+    expect(document.querySelector('.recovery-key')).toHaveTextContent(key)
+    await user.click(screen.getByRole('button', { name: 'I have kept my recovery key' }))
+    await user.click(screen.getByRole('button', { name: 'Lock now' }))
+    await screen.findByRole('heading', { name: 'Unlock your data' })
+  })
+
   it('keeps unsaved claim files and blocks locking until they are explicitly handled', async () => {
     const user = userEvent.setup()
     let reject!: (error: Error) => void
@@ -276,6 +313,7 @@ describe('Account and encryption', () => {
     await user.type(screen.getByLabelText('Confirm password'), PASSWORD)
     await user.click(screen.getByRole('button', { name: 'Create account and encrypt my data' }))
     await screen.findByRole('button', { name: 'Lock now' })
+    await user.click(screen.getByRole('button', { name: 'I have kept my recovery key' }))
     await user.click(screen.getByRole('button', { name: 'Start pending claim' }))
     await user.click(screen.getByRole('button', { name: 'Lock now' }))
     expect(await screen.findByText(/still being saved or need attention/i)).toBeInTheDocument()
@@ -522,6 +560,30 @@ describe('Account and encryption', () => {
       await user.type(screen.getByLabelText('Password'), PASSWORD)
       await user.click(screen.getByRole('button', { name: 'Unlock' }))
       await waitFor(() => expect(screen.getAllByRole('banner')[0]).toHaveTextContent('Pending Cover'))
+    } finally {
+      hooks.whileEncrypting = undefined
+      release()
+    }
+  })
+
+  it('does not lock if a recovery key is issued while a lock is saving', async () => {
+    const user = userEvent.setup()
+    await createAccount(user)
+    let release!: () => void
+    let started!: () => void
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    const began = new Promise<void>((resolve) => { started = resolve })
+    hooks.whileEncrypting = async () => { started(); await pending }
+    try {
+      await user.click(screen.getByRole('button', { name: 'Lock now' }))
+      await began
+      await user.click(screen.getByRole('button', { name: 'Replace the recovery key' }))
+      const key = document.querySelector('.recovery-key')!.textContent!
+      hooks.whileEncrypting = undefined
+      await act(async () => { release() })
+      expect(await screen.findByText(/acknowledge your recovery key before locking/i)).toBeInTheDocument()
+      expect(document.querySelector('.recovery-key')).toHaveTextContent(key)
+      expect(screen.queryByRole('heading', { name: 'Unlock your data' })).toBeNull()
     } finally {
       hooks.whileEncrypting = undefined
       release()
@@ -902,7 +964,7 @@ describe('Account and encryption', () => {
   it('sets a new password with the recovery key, which then works no more', async () => {
     seedPolicy()
     const user = userEvent.setup()
-    await createAccount(user)
+    await createAccount(user, false)
     const recoveryKey = document.querySelector('.recovery-key')!.textContent!
     expect(localStorage.getItem(ACCOUNT_KEY)).not.toContain(recoveryKey)
     await user.click(screen.getByRole('button', { name: 'I have kept my recovery key' }))
@@ -923,6 +985,7 @@ describe('Account and encryption', () => {
     expect(screen.getByText('ADV-AUTO-000001')).toBeInTheDocument()
 
     await user.click(screen.getByRole('link', { name: 'Account' }))
+    await user.click(screen.getByRole('button', { name: 'I have kept my recovery key' }))
     await user.click(screen.getByRole('button', { name: 'Lock now' }))
     await recover(recoveryKey)
     expect(await screen.findByRole('alert')).toHaveTextContent('already been used or replaced')
@@ -930,7 +993,7 @@ describe('Account and encryption', () => {
 
   it('clears a recovery key displayed here when another tab replaces its wrapper', async () => {
     const user = userEvent.setup()
-    await createAccount(user)
+    await createAccount(user, false)
     const recoveryKey = document.querySelector('.recovery-key')!.textContent!
     const vault = await vi.importActual<typeof import('../src/state/vault')>(
       '../src/state/vault',
@@ -951,7 +1014,7 @@ describe('Account and encryption', () => {
   it('does not overwrite a recovery key replaced while recovery is in progress', async () => {
     seedPolicy()
     const user = userEvent.setup()
-    await createAccount(user)
+    await createAccount(user, false)
     const recoveryKey = document.querySelector('.recovery-key')!.textContent!
     await user.click(screen.getByRole('button', { name: 'I have kept my recovery key' }))
     await user.click(screen.getByRole('button', { name: 'Lock now' }))

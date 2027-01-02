@@ -89,7 +89,12 @@ export function AppProvider({
   const dataKey = useRef<CryptoKey | null>(null)
   const [unlocked, setUnlocked] = useState(false)
   // Shown once after it is issued and never stored.
-  const [newRecoveryKey, setNewRecoveryKey] = useState<string | null>(null)
+  const [newRecoveryKey, setNewRecoveryKeyState] = useState<string | null>(null)
+  const newRecoveryKeyRef = useRef<string | null>(null)
+  const setNewRecoveryKey = useCallback((key: string | null) => {
+    newRecoveryKeyRef.current = key
+    setNewRecoveryKeyState(key)
+  }, [])
   const status = account ? (unlocked ? 'unlocked' : 'locked') : 'open'
 
   // State read from storage after another tab saved it does not need saving again.
@@ -202,7 +207,7 @@ export function AppProvider({
     setNewRecoveryKey(null)
     setSaveFailed(false)
     replaceState(emptyState)
-  }, [replaceState])
+  }, [replaceState, setNewRecoveryKey])
 
   const prepareToLeave = useCallback(async () => {
     let queued: Promise<void>
@@ -314,6 +319,9 @@ export function AppProvider({
 
   const lock = useCallback(async () => {
     requireNoPendingFiles()
+    if (newRecoveryKeyRef.current) {
+      throw new VaultError('Keep and acknowledge your recovery key before locking.')
+    }
     if (replacementInProgress.current) return false
     const key = dataKey.current
     if (!key) return false
@@ -330,6 +338,9 @@ export function AppProvider({
       }
       if (current === stateRef.current) {
         requireNoPendingFiles()
+        if (newRecoveryKeyRef.current) {
+          throw new VaultError('Keep and acknowledge your recovery key before locking.')
+        }
         flushSync(discardAndLock)
         return true
       }
@@ -389,7 +400,7 @@ export function AppProvider({
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
-  }, [discardAndLock, replaceState])
+  }, [discardAndLock, replaceState, setNewRecoveryKey])
 
   /** Saves a change to the unlocked account, unless another tab changed the account meanwhile. */
   const updateAccount = useCallback(
@@ -706,6 +717,9 @@ export function AppProvider({
       lock,
       discardAndLock() {
         requireNoPendingFiles()
+        if (newRecoveryKeyRef.current) {
+          throw new VaultError('Keep and acknowledge your recovery key before locking.')
+        }
         flushSync(discardAndLock)
       },
       async deleteAccount() {
@@ -750,6 +764,7 @@ export function AppProvider({
       newRecoveryKey,
       replaceState,
       requireNoPendingFiles,
+      setNewRecoveryKey,
       status,
       unlockWith,
       updateAccount,

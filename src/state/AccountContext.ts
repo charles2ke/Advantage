@@ -31,9 +31,9 @@ export interface AccountContextValue {
   /** A recovery key that was just issued, until the customer says it has been kept. */
   newRecoveryKey: string | null
   acknowledgeRecoveryKey: () => void
-  /** Rejects if claim files still need attention; false means account changes could not be saved. */
+  /** Rejects if files or a new recovery key need attention; false means changes could not be saved. */
   lock: () => Promise<boolean>
-  /** Rejects if claim files still need attention. */
+  /** Rejects if claim files or a new recovery key still need attention. */
   discardAndLock: () => void
   /** Removes the account and every record encrypted with it, or rejects so deletion can be retried. */
   deleteAccount: () => Promise<void>

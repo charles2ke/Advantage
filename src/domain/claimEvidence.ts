@@ -81,14 +81,58 @@ export function findDate(text: string, locale = 'en-GB'): string | undefined {
   return found?.date
 }
 
-const amountPattern = /(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?/
-const currencyAmountPattern = /(?:£|GBP)\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?/gi
+const amountPattern = /\d[\d.,\p{Zs}]*/u
+const currencyAmountPattern = /(?:£|€|GBP|EUR)\s*(\d[\d.,\p{Zs}]*)/giu
 
-function readAmount(match: RegExpExecArray | null): number | undefined {
+function hasNumericContinuation(text: string, end: number): boolean {
+  const suffix = text.slice(end, end + 16)
+  return /^[-−–—+/'’]\s*\d/u.test(suffix) ||
+    (end > 0 && !/\s/u.test(text[end - 1]) && /^\p{L}/u.test(suffix))
+}
+
+function negativeAmountPrefix(text: string, start: number): boolean {
+  let end = start
+  while (end > 0 && /\s/u.test(text[end - 1])) end -= 1
+  if (text[end - 1] === '£' || text[end - 1] === '€') {
+    end -= 1
+  } else if (/^(GBP|EUR)$/i.test(text.slice(Math.max(0, end - 3), end))) {
+    end -= 3
+  }
+  while (end > 0 && /\s/u.test(text[end - 1])) end -= 1
+  return end > 0 && ['-', '−', '('].includes(text[end - 1])
+}
+
+function readAmount(match: string | undefined, locale: string): number | undefined {
   if (!match) {
     return undefined
   }
-  const value = Number(`${match[1].replace(/,/g, '')}.${match[2] ?? '0'}`)
+  const language = locale.toLowerCase().split('-')[0]
+  if (!['en', 'de', 'fr'].includes(language)) {
+    return undefined
+  }
+  const decimal = language === 'en' ? '.' : ','
+  const grouping = language === 'en' ? ',' : language === 'de' ? '.' : ' '
+  // French grouping spaces may be ordinary, non-breaking or narrow non-breaking.
+  let number = match.trim().replace(/[\u00a0\u202f]/g, ' ')
+  if (number.length > 128) {
+    return undefined
+  }
+  // A full stop at the end of a sentence is not part of the amount.
+  if (number.endsWith('.')) {
+    number = number.slice(0, -1)
+  }
+  const parts = number.split(decimal)
+  if (parts.length > 2 || (parts.length === 2 && !/^\d{1,2}$/.test(parts[1]))) {
+    return undefined
+  }
+  const groups = parts[0].split(grouping)
+  if (
+    !/^\d+$/.test(groups[0]) ||
+    (groups.length > 1 && (groups[0].length > 3 || groups.slice(1).some((group) => !/^\d{3}$/.test(group))))
+  ) {
+    return undefined
+  }
+  const value = Number(`${groups.join('')}.${parts[1] ?? '0'}`)
   return Number.isFinite(value) && value > 0 ? value : undefined
 }
 
@@ -138,7 +182,12 @@ export function extractClaimDetails(text: string, policyNumbers: string[], local
       details.description = value.slice(0, MAX_DESCRIPTION_LENGTH)
     } else {
       const rank = amountLabels.findIndex((pattern) => pattern.test(label))
-      const amount = rank >= 0 && rank < amountRank ? readAmount(amountPattern.exec(value)) : undefined
+      const match = rank >= 0 && rank < amountRank ? amountPattern.exec(value) : null
+      const amount = match &&
+        !negativeAmountPrefix(value, match.index) &&
+        !hasNumericContinuation(value, match.index + match[0].length)
+        ? readAmount(match[0], locale)
+        : undefined
       if (amount !== undefined) {
         details.amountClaimed = amount
         amountRank = rank
@@ -150,7 +199,10 @@ export function extractClaimDetails(text: string, policyNumbers: string[], local
   if (details.amountClaimed === undefined) {
     // Without a labelled amount, the largest sum in the document is usually its total.
     for (const match of text.matchAll(currencyAmountPattern)) {
-      const amount = readAmount(match)
+      const amount =
+        negativeAmountPrefix(text, match.index) || hasNumericContinuation(text, match.index + match[0].length)
+          ? undefined
+          : readAmount(match[1], locale)
       if (amount !== undefined && (details.amountClaimed === undefined || amount > details.amountClaimed)) {
         details.amountClaimed = amount
       }
